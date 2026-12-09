@@ -12,11 +12,15 @@ build/
 temp/
 *.jpg
 *.png
+.screenshots/
 
 # 敏感信息
 .env
 cookies.json
 *.log
+
+# 本地草稿
+README111.md
 
 # IDE
 .vscode/

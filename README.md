@@ -1,66 +1,76 @@
+# 🌧️ 雨云自动签到（青龙面板版）
 
+基于 Selenium 的雨云（RainYun）多账号自动签到脚本，适配青龙面板运行，支持新版 Cap 人机验证、登录滑块识别与服务器自动续费。
 
-<div align="center">
-    
-# 雨云自动签到（青龙面板版）
-    
-[![GitHub stars](https://img.shields.io/github/stars/你的用户名/Rainyun-QingLong?style=flat-square)](https://github.com/你的用户名/Rainyun-QingLong/stargazers)
-[![GitHub forks](https://img.shields.io/github/forks/你的用户名/Rainyun-QingLong?style=flat-square)](https://github.com/你的用户名/Rainyun-QingLong/network)
-[![GitHub issues](https://img.shields.io/github/issues/你的用户名/Rainyun-QingLong?style=flat-square)](https://github.com/你的用户名/Rainyun-QingLong/issues)
-[![GitHub license](https://img.shields.io/github/license/你的用户名/Rainyun-QingLong?style=flat-square)](https://github.com/你的用户名/Rainyun-QingLong/blob/main/LICENSE)
-    
-**本文档由AI生成，如有错误请反馈**
-    
-**支持多账号管理、验证码识别、服务器自动续费，专为青龙面板优化**
-
-[快速开始](#快速开始) • [配置说明](#环境变量详解) • [常见问题](#常见问题) • [更新日志](#更新日志)
-
-</div>
+> 本项目为二次开发，思路参考 [fatekey/Rainyun-Qiandao](https://github.com/fatekey/Rainyun-Qiandao)。仅作为学习参考，请勿用于其他用途。
 
 ---
 
 ## ✨ 功能特性
 
-
 ### 🎯 核心功能
-- ✅ 多账号轮询签到
-- ✅ 智能验证码识别
-- ✅ 账号级续费开关
-- ✅ 服务器到期监控
 
-
+- ✅ **多账号签到**：按配置顺序逐个执行，账号之间自动随机间隔
+- ✅ **新版 Cap 人机验证**：干净浏览器模式（Xvfb 有头渲染）通过 PoW 验证
+- ✅ **登录验证码识别**：腾讯滑块使用 `ddddocr` + OpenCV 特征匹配自动完成
+- ✅ **服务器自动续费**：基于 API Key 检查到期时间，剩余天数不足时自动续费
 
 ### 🛡️ 安全保障
-- ✅ 积分余额保护
-- ✅ 通知推送汇总
-- ✅ 执行结果统计
-- ✅ 错误自动重试
 
+- ✅ **积分余额保护**：续费后积分不得低于设定值，避免积分耗尽
+- ✅ **续费黑名单**：可按服务器 ID 排除不想续费的机器
+- ✅ **积分统计**：支持 API 查询或页面识别，输出签到前后积分与折合人民币
+- ✅ **汇总报告与通知**：执行结束生成报告，青龙配置了通知渠道时自动推送
 
 ---
 
-## 🚀 快速开始
+## 📁 目录结构
 
-### 步骤 1：安装依赖
+```
+.
+├── RainYun/
+│   └── RainYun.py          # 主脚本（单文件）
+├── tools/
+│   └── stealth.min.js      # 旧模式使用的反检测脚本（干净模式不需要）
+├── config-generator.html   # 配置生成器（浏览器打开即可用）
+├── LICENSE
+└── README.md
+```
 
-在青龙面板容器终端执行：
+---
+
+## 🚀 依赖安装
+
+### 🐍 Python 依赖
+
+青龙面板「依赖管理 → Python3」中安装：
+
+```
+opencv-python ddddocr requests selenium
+```
+
+或手动安装：
 
 ```bash
-# 安装 Chrome 和 ChromeDriver
-apt update && apt install -y chromium-driver
-
-# 安装 Python 依赖
-pip3 install selenium opencv-python-headless ddddocr requests
+pip install opencv-python ddddocr requests selenium
 ```
-<img width="492" height="174" alt="image" src="https://github.com/user-attachments/assets/30c17b4d-a001-40da-b6b9-007460b68e39" />
-<img width="522" height="376" alt="image" src="https://github.com/user-attachments/assets/79d163a2-b528-4afd-a31e-a373ded6a7b8" />
-<img width="521" height="162" alt="image" src="https://github.com/user-attachments/assets/0b00dd28-f5c3-45f8-a018-5cbff8c6c40e" />
 
-> 💡 **提示**：如果安装失败，请检查网络连接或使用国内镜像源
+### 🐧 系统依赖
 
-### 步骤 2：部署脚本（二选一）
+青龙面板「依赖管理 → Linux」中安装，或终端执行：
 
-#### 方式 A：订阅模式（推荐）
+```bash
+apt update && apt install -y chromium chromium-driver xvfb
+```
+
+> ⚠️ `chromium` 与 `chromium-driver` 版本必须一致，可用 `chromium --version` 与 `chromedriver --version` 核对。
+> 脚本固定使用 `/usr/bin/chromedriver`，若安装在其他路径需要自行调整。
+
+---
+
+## 📦 部署方式
+
+### 方式 A：订阅模式（推荐）
 
 <details>
 <summary>点击展开配置步骤</summary>
@@ -70,355 +80,202 @@ pip3 install selenium opencv-python-headless ddddocr requests
 2. 填写订阅配置：
 
 | 字段 | 填写内容 |
-|------|---------|
+| --- | --- |
 | 名称 | `雨云签到` |
-| 链接 | `https://github.com/你的用户名/Rainyun-QingLong.git` |
-| 白名单 | `main` |
-| 定时规则 | `0 2 * * *`（每天凌晨2点更新） |
+| 链接 | `https://github.com/LMTXQ/Rainyun-QingLong.git` |
+| 白名单 | `RainYun`（旧模式需改用 `RainYun\|tools`） |
 | 分支 | `main` |
+| 定时规则 | `0 2 * * *`（每天凌晨 2 点拉取更新） |
 
 3. 保存后点击 **运行** 拉取脚本
 
-4. **定时任务会自动创建**，无需手动添加
+4. 拉取后脚本位于 `/ql/scripts/RainYun/`，仓库自带 `ql_cron.json`，青龙会**自动创建定时任务**，无需手动添加
 
 </details>
 
-#### 方式 B：手动上传
+### 方式 B：手动上传
 
 <details>
 <summary>点击展开上传步骤</summary>
 
-1. 下载所有脚本文件到本地
+1. 下载仓库全部文件到本地
 
-2. 上传到青龙面板脚本目录：`/ql/scripts/RainYun/`
+2. 上传到青龙面板脚本目录：
 
 ```
 /ql/scripts/
 └── RainYun/
-    ├── stealth.min.js        # 反检测脚本
-    ├── main.py               # 主入口
-    ├── config.py
-    ├── account_parser.py
-    ├── api_client.py
-    ├── server_manager.py
-    └── captcha.py
+    ├── RainYun.py          # 主脚本
+    ├── tools/
+    │   └── stealth.min.js  # 仅旧模式需要
+    └── ...
 ```
 
-3. **手动创建定时任务**：
-   - 命令：`task RainYun/main.py`
-   - 定时：`0 9 * * *`（每天9点）
+3. **手动创建定时任务**（见「使用方法」）
 
 </details>
 
-> 📥 **stealth.min.js 下载**：[点击下载](https://raw.githubusercontent.com/berstend/puppeteer-extra/master/packages/puppeteer-extra-plugin-stealth/evasions/stealth.min.js)
+---
 
-### 步骤 3：配置环境变量
+## ⚙️ 配置
 
-**相关说明请查看 [环境变量详解]**
+脚本只读取一个环境变量 **`RAINYUN_CONFIG`**，值为 JSON 对象。在青龙面板「环境变量」中新建该变量即可。
 
-进入青龙面板 → **环境变量** → **新建**
+### 👤 账号格式
 
-#### 必填项
+`accounts` 中每个账号是一个数组，后三项可选：
 
-```bash
-# 变量名
-RAINYUN_ACCOUNT
-
-# 变量值（支持多账号）
-[["账号1","密码1","true","api_key1"],["账号2","密码2","false"]]
+```json
+[["账号1", "密码1", "true", "API_Key_1", "9768|5432"],
+ ["账号2", "密码2", "false"]]
 ```
 
-**参数说明：**
+| 位置 | 含义 | 是否必填 |
+| --- | --- | --- |
+| 1 | 登录账号（手机号/邮箱） | 是 |
+| 2 | 登录密码 | 是 |
+| 3 | 是否自动续费（`true`/`false`） | 否，默认 `false` |
+| 4 | API Key（用于积分查询与自动续费） | 否 |
+| 5 | 续费黑名单，多个服务器 ID 用 `\|` 分隔 | 否 |
 
-| 位置 | 必填 | 说明 | 示例 |
-|------|------|------|------|
-| 1 | ✅ | 雨云账号 | `user@qq.com` |
-| 2 | ✅ | 密码 | `your_password` |
-| 3 | ❌ | 自动续费 | `true` / `false`（默认 false） |
-| 4 | ❌ | API Key | 雨云后台获取（不续费可留空） |
+> 💡 自动续费依赖 API Key，未配置 API Key 时会跳过续费并在日志中提示。
+> API Key 在雨云控制台「个人中心 → API 密钥」中创建。
 
-**配置示例：**
+### 🔧 完整配置项
+
+除 `accounts` 外，以下字段均为可选，未填写时使用默认值。
 
 <details>
-<summary>单账号启用续费</summary>
+<summary>点击展开全部参数</summary>
 
-```bash
-RAINYUN_ACCOUNT=[["user@qq.com","password123","true","ryapi_xxxxxxxx"]]
-```
+**基础配置**
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `timeout` | `20` | 页面元素等待超时（秒） |
+| `max_delay` | `5` | 每个账号签到前的随机延时上限（分钟），另叠加 0–60 秒随机秒数 |
+| `clean_browser` | `true` | 浏览器模式，见「浏览器模式说明」 |
+
+**登录验证码**
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `similarity_threshold` | `0.4` | 滑块验证码相似度阈值，低于该值判定识别失败并重试 |
+| `captcha_retry_limit` | `10` | 验证码重试次数，`-1` 表示无限重试 |
+| `captcha_retry_timeout` | `60` | 验证码重试的最大退避时长（秒） |
+| `download_max_retries` | `3` | 验证码图片下载重试次数 |
+| `download_retry_delay` | `2` | 下载重试间隔（秒） |
+| `download_timeout` | `10` | 图片下载超时（秒） |
+
+**API 与续费**
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `api_base_url` | `https://api.v2.rainyun.com` | 雨云 API 地址 |
+| `api_request_timeout` | `10` | API 请求超时（秒） |
+| `api_max_retries` | `3` | API 请求重试次数 |
+| `api_retry_delay` | `2` | API 重试间隔（秒） |
+| `renew_days` | `7` | 每次续费天数 |
+| `renew_threshold_days` | `3` | 剩余天数 ≤ 该值时触发续费 |
+| `min_points_reserve` | `5000` | 续费后积分不得低于该值 |
+
+**其他**
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `points_to_cny_rate` | `2000` | 多少积分折合 1 元，仅用于日志显示 |
+| `signin_getpoints_by_api` | `true` | `true` 走 API 查积分（需 API Key），`false` 走页面识别 |
+| `stealth_js_path` | `../tools/stealth.min.js` | 反检测脚本路径（相对主脚本目录），**仅 `clean_browser=false` 时生效** |
 
 </details>
 
-<details>
-<summary>多账号部分续费</summary>
-
-```bash
-RAINYUN_ACCOUNT=[["user1@qq.com","pwd1","true","key1"],["user2@qq.com","pwd2","false"]]
-```
-
-</details>
+### 📝 配置示例
 
 <details>
-<summary>仅签到不续费</summary>
+<summary>点击展开示例</summary>
 
-```bash
-RAINYUN_ACCOUNT=[["user@qq.com","password"]]
-```
-
-</details>
-
-#### 可选项（高级配置）
-
-```bash
-# 变量名
-RAINYUN_CONFIG
-
-# 变量值（JSON格式）
-{"captcha_retry_limit":-1,"renew_threshold_days":5}
-```
-
-<details>
-<summary>完整配置参数</summary>
+**单账号 + 自动续费**
 
 ```json
 {
-  "timeout": 20,
-  "max_delay": 5,
-  "captcha_retry_limit": 10,
-  "similarity_threshold": 0.4,
-  "renew_days": 7,
-  "renew_threshold_days": 3,
-  "min_points_reserve": 5000,
-  "stealth_js_path": "./stealth.min.js"
+  "accounts": [["13800000000", "password", "true", "your_api_key"]]
+}
+```
+
+**多账号 + 部分续费 + 自定义延时**
+
+```json
+{
+  "accounts": [
+    ["user1@qq.com", "pwd1", "true", "key1", "9768|5432"],
+    ["user2@qq.com", "pwd2", "false"]
+  ],
+  "max_delay": 2,
+  "renew_threshold_days": 5
+}
+```
+
+**仅签到，不续费**
+
+```json
+{
+  "accounts": [["user@qq.com", "password"]]
 }
 ```
 
 </details>
 
-### 步骤 4：配置通知（可选）
+### 🧩 配置生成器
 
-青龙面板通知由系统统一管理，配置一次全局生效。
+用浏览器打开 `config-generator.html`，可视化填写账号与参数，点击「复制」后粘贴到青龙面板的 `RAINYUN_CONFIG` 变量值中。
 
-**配置路径：** 青龙面板 → **配置文件** → **config.sh**
-
-**常用通知渠道：**
-
-<details>
-<summary>Server酱（推荐）</summary>
-
-```bash
-## Server酱
-export PUSH_KEY="SCT******"
-```
-
-获取 SendKey：https://sct.ftqq.com/
-
-</details>
-
-<details>
-<summary>企业微信机器人</summary>
-
-```bash
-## 企业微信机器人
-export QYWX_KEY="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=******"
-```
-
-</details>
-
-<details>
-<summary>Telegram Bot</summary>
-
-```bash
-## Telegram
-export TG_BOT_TOKEN="123456:ABC-DEF******"
-export TG_USER_ID="123456789"
-```
-
-</details>
-
-<details>
-<summary>钉钉机器人</summary>
-
-```bash
-## 钉钉机器人
-export DD_BOT_TOKEN="你的token"
-export DD_BOT_SECRET="你的secret"  # 可选
-```
-
-</details>
-
-<details>
-<summary>Bark（iOS）</summary>
-
-```bash
-## Bark
-export BARK_PUSH="https://api.day.app/你的key/"
-```
-
-</details>
-
-<details>
-<summary>PushPlus</summary>
-
-```bash
-## PushPlus
-export PUSH_PLUS_TOKEN="你的token"
-```
-
-</details>
-
-> 📖 **详细教程**：自行搜索「青龙面板通知配置」
+- 支持导入已有配置（新版 JSON、旧版数组均可）
+- 支持「精简模式」，只导出与默认值不同的字段
+- 数据仅保存在本地浏览器（localStorage），不会上传
 
 ---
 
-## ⚙️ 环境变量详解
+## 🎮 使用方法
 
-### RAINYUN_ACCOUNT（必填）
-
-**格式：** JSON 数组，每个账号一个子数组
-
-```bash
-[["账号","密码","续费开关","API Key"],["账号2","密码2"]]
-```
-
-**完整参数：**
-
-| 参数 | 类型 | 必填 | 默认值 | 说明 |
-|------|------|------|--------|------|
-| 账号 | String | ✅ | - | 雨云登录邮箱/手机号 |
-| 密码 | String | ✅ | - | 雨云登录密码 |
-| 续费开关 | Boolean | ❌ | `false` | `true` 启用 / `false` 禁用 |
-| API Key | String | ❌ | `""` | 雨云 API 密钥（续费必需） |
-
-### RAINYUN_CONFIG（可选）
-
-**格式：** JSON 对象
-
-**所有参数及默认值：**
-
-<table>
-<thead>
-<tr>
-<th>参数名</th>
-<th>默认值</th>
-<th>说明</th>
-</tr>
-</thead>
-<tbody>
-<tr><td colspan="3"><strong>基础配置</strong></td></tr>
-<tr>
-<td><code>timeout</code></td>
-<td>20</td>
-<td>页面加载超时（秒）</td>
-</tr>
-<tr>
-<td><code>max_delay</code></td>
-<td>5</td>
-<td>账号间最大随机延时（分钟）</td>
-</tr>
-<tr><td colspan="3"><strong>验证码配置</strong></td></tr>
-<tr>
-<td><code>captcha_retry_limit</code></td>
-<td>10</td>
-<td>验证码重试次数（<code>-1</code>=无限重试）</td>
-</tr>
-<tr>
-<td><code>similarity_threshold</code></td>
-<td>0.4</td>
-<td>验证码相似度阈值（0-1）</td>
-</tr>
-<tr><td colspan="3"><strong>下载配置</strong></td></tr>
-<tr>
-<td><code>download_max_retries</code></td>
-<td>3</td>
-<td>图片下载重试次数</td>
-</tr>
-<tr>
-<td><code>download_retry_delay</code></td>
-<td>2</td>
-<td>下载重试间隔（秒）</td>
-</tr>
-<tr>
-<td><code>download_timeout</code></td>
-<td>10</td>
-<td>下载超时（秒）</td>
-</tr>
-<tr><td colspan="3"><strong>续费配置</strong></td></tr>
-<tr>
-<td><code>renew_days</code></td>
-<td>7</td>
-<td>续费天数</td>
-</tr>
-<tr>
-<td><code>renew_threshold_days</code></td>
-<td>3</td>
-<td>剩余天数≤此值时触发续费</td>
-</tr>
-<tr>
-<td><code>min_points_reserve</code></td>
-<td>5000</td>
-<td>最低保留积分（续费后余额需≥此值）</td>
-</tr>
-<tr><td colspan="3"><strong>其他配置</strong></td></tr>
-<tr>
-<td><code>points_to_cny_rate</code></td>
-<td>2000</td>
-<td>积分兑换比率（2000分=1元）</td>
-</tr>
-<tr>
-<td><code>stealth_js_path</code></td>
-<td>./stealth.min.js</td>
-<td>反检测脚本路径（相对/绝对路径）</td>
-</tr>
-</tbody>
-</table>
-
-**常用配置示例：**
+1. 在青龙面板安装上方依赖
+2. 新建环境变量 `RAINYUN_CONFIG`，值为上文 JSON
+3. 新建定时任务，命令为：
 
 ```bash
-# 验证码无限重试 + 提前5天续费
-{"captcha_retry_limit":-1,"renew_threshold_days":5}
-
-# 低配服务器延长超时
-{"timeout":30,"download_timeout":15}
-
-# 保守策略保留1万积分
-{"min_points_reserve":10000}
+python RainYun/RainYun.py
 ```
+
+4. 建议定时时间设置在有随机延时余量的时段，例如 `30 8 * * *`
+
+运行后日志会依次输出配置信息、账号列表、每个账号的登录 / 签到 / 续费过程，最后输出汇总报告。
 
 ---
 
-## 💰 自动续费说明
+## 🌐 浏览器模式说明
 
-### 获取 API Key
+`clean_browser` 决定浏览器的启动方式，是能否通过 Cap 人机验证的关键。
 
-1. 登录 [雨云后台](https://app.rainyun.com/)
-2. 进入 **用户中心** → **API 密钥**
-3. **创建新密钥** 并复制
+| 模式 | 取值 | 行为 |
+| --- | --- | --- |
+| 干净模式（默认） | `true` | 自动启动 Xvfb 虚拟显示（`:99`，1920x1080x24），Chrome 有头运行、使用原生 UA、不注入指纹伪装脚本，仅清理 `cdc_` 标记 |
+| 旧模式 | `false` | Chrome 无头运行，按账号确定性生成 UA，注入 `stealth.min.js` 反检测脚本 |
 
-### 续费策略
+> ⚠️ **Cap 人机验证会检测自动化篡改**：注入 stealth、无头渲染都可能触发 `instr_timeout`（组件 20 秒内未应答）。因此默认使用干净模式，旧模式大概率无法通过验证，仅作为备用。
 
-| 项目 | 说明 |
-|------|------|
-| **触发条件** | 剩余天数 ≤ `renew_threshold_days`（默认3天） |
-| **续费天数** | `renew_days`（默认7天） |
-| **积分保护** | 续费后余额 ≥ `min_points_reserve`（默认5000） |
-| **控制粒度** | 账号级独立开关 |
+使用干净模式的前提是系统已安装 `Xvfb`；若启动失败，脚本会回退到无头模式并在日志中警告。
 
-### 续费成本参考
-
-| 续费天数 | 所需积分 | 约需签到 |
-|---------|---------|---------|
-| 7 天 | 2258 | 5 天 |
-| 31 天 | 10000 | 20 天 |
-
-> ⚠️ **注意**：签到每天约 500 积分，请确保积分充足
+> `stealth_js_path` 默认值为 `../tools/stealth.min.js`，相对主脚本所在目录解析，即项目根目录下的 `tools/stealth.min.js`，与仓库文件位置一致。
 
 ---
 
-## 📊 通知报告示例
+## 📬 日志与通知
+
+- 日志输出到标准输出，青龙面板可直接查看
+- 若青龙面板已配置通知渠道（如 Telegram、Bark、企业微信），脚本会尝试通过 `QLAPI.notify` 推送汇总报告
+- 未配置通知时，报告仅打印在日志中
 
 <details>
-<summary>点击查看示例</summary>
+<summary>点击展开报告示例</summary>
 
 ```
 ============================================================
@@ -434,7 +291,6 @@ export PUSH_PLUS_TOKEN="你的token"
   签到前总积分: 25000
   签到后总积分: 25500
   本次获得: 500 分
-  约合人民币: 12.75 元
 
 📋 各账号详情:
 ------------------------------------------------------------
@@ -443,7 +299,9 @@ export PUSH_PLUS_TOKEN="你的token"
   状态: ✅ 成功
   积分: 12000 → 12250 (+250)
   自动续费: ✅ 已启用
-    续费: 1台成功, 0台跳过, 0台失败
+    续费: 1 台成功, 0 台跳过, 0 台失败
+    服务器 94757: 剩余 2 天，已续费 7 天
+    到期时间: 2026-12-21 20:54:53
 
 【账号 2】 user2@qq.com
   状态: ✅ 成功
@@ -451,7 +309,7 @@ export PUSH_PLUS_TOKEN="你的token"
   自动续费: ⏭️  未启用
 
 ============================================================
-📅 执行时间: 2026-01-30 09:00:00
+📅 执行时间: 2026-12-09 09:00:00
 ============================================================
 ```
 
@@ -462,169 +320,99 @@ export PUSH_PLUS_TOKEN="你的token"
 ## ❓ 常见问题
 
 <details>
-<summary><strong>Q: 验证码识别率低怎么办？</strong></summary>
+<summary><strong>Q: 日志出现「人机验证组件返回错误: Instrumentation timed out」</strong></summary>
 
-**方案 1：降低相似度阈值**
-```bash
-RAINYUN_CONFIG={"similarity_threshold":0.3}
-```
+Cap 的 instrumentation 脚本有 20 秒硬超时。常见原因：
 
-**方案 2：启用无限重试**
-```bash
-RAINYUN_CONFIG={"captcha_retry_limit":-1}
-```
+1. 未使用干净模式（`clean_browser` 被设为 `false`）
+2. 系统未安装 `Xvfb`，Chrome 实际以无头方式启动
+3. 机器 CPU 资源紧张，验证脚本被饿死
+
+建议确认 `clean_browser` 为 `true`，且 `apt list --installed | grep xvfb` 有输出。
 
 </details>
 
 <details>
-<summary><strong>Q: 如何关闭某个账号的自动续费？</strong></summary>
+<summary><strong>Q: 提示「未找到 chromedriver: /usr/bin/chromedriver」</strong></summary>
 
-修改第3个参数为 `false`：
+执行：
 
 ```bash
-# 原配置
-RAINYUN_ACCOUNT=[["user@qq.com","pwd","true","key"]]
-
-# 修改后
-RAINYUN_ACCOUNT=[["user@qq.com","pwd","false","key"]]
+apt update && apt install -y chromium chromium-driver xvfb
 ```
 
-</details>
-
-<details>
-<summary><strong>Q: 积分充足但续费失败？</strong></summary>
-
-**检查以下几点：**
-
-1. 续费后剩余积分是否 ≥ `min_points_reserve`（默认5000）
-2. API Key 是否有效（尝试重新生成）
-3. 服务器是否已到期（到期后无法续费）
-4. 查看日志中的具体错误信息
+并确认两个包版本一致。
 
 </details>
 
 <details>
-<summary><strong>Q: 通知没有收到？</strong></summary>
+<summary><strong>Q: 登录时滑块验证码一直失败</strong></summary>
 
-**排查步骤：**
-
-1. 检查 `config.sh` 中环境变量名是否正确（区分大小写）
-2. 确认 Token/Key 是否有效
-3. 重启青龙面板容器：`docker restart qinglong`
-4. 查看脚本执行日志是否有报错
-5. 在青龙面板 **系统通知** 中测试通知是否正常
+可适当降低 `similarity_threshold`（如 `0.3`）或提高 `captcha_retry_limit`（`-1` 为无限重试）。若长期失败，通常是雨云调整了验证码样式，需要更新识别逻辑。
 
 </details>
 
 <details>
-<summary><strong>Q: ChromeDriver 安装失败？</strong></summary>
+<summary><strong>Q: 签到显示成功但积分没变</strong></summary>
 
-**手动安装：**
-
-```bash
-# 方法 1
-apt update && apt install -y chromium chromium-driver
-
-# 方法 2（如果上面失败）
-wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-apt install -y ./google-chrome-stable_current_amd64.deb
-```
+使用 API 查积分时，后台存在缓存延迟，脚本在签到后固定等待 60 秒再查询。若仍无变化，可稍后手动核对。
 
 </details>
 
 <details>
-<summary><strong>Q: 如何修改 stealth.min.js 路径？</strong></summary>
+<summary><strong>Q: 自动续费没有执行</strong></summary>
 
-在 `RAINYUN_CONFIG` 中配置：
+依次检查：
 
-```bash
-# 相对路径（相对于 main.py）
-RAINYUN_CONFIG={"stealth_js_path":"./stealth.min.js"}
-
-# 绝对路径
-RAINYUN_CONFIG={"stealth_js_path":"/ql/scripts/RainYun/stealth.min.js"}
-```
+1. 该账号第 3 项是否为 `true`
+2. 第 4 项是否填写了有效 API Key
+3. 服务器是否在续费黑名单中
+4. 续费后积分是否会低于 `min_points_reserve`
 
 </details>
 
 <details>
-<summary><strong>Q: 多账号会同时执行吗？</strong></summary>
+<summary><strong>Q: 多账号运行很慢</strong></summary>
 
-**不会**。账号是串行处理的：
-
-- 每个账号前有随机延时（0-5分钟，可配置）
-- 账号之间间隔 3-6 秒
-- 避免触发平台风控
+主要耗时来自随机延时与 Cap 求解。可调小 `max_delay`，但建议保留一定随机性。
 
 </details>
 
 <details>
-<summary><strong>Q: 订阅拉取失败？</strong></summary>
+<summary><strong>Q: 通知没有收到</strong></summary>
 
-**常见原因：**
-
-1. **仓库地址错误**：确保以 `.git` 结尾
-2. **网络问题**：使用国内镜像加速
-   ```
-   https://ghproxy.com/https://github.com/你的用户名/Rainyun-QingLong.git
-   ```
-3. **私有仓库**：需要配置 Personal Access Token
+1. 检查青龙面板「配置文件 → config.sh」中的通知变量名是否正确（区分大小写）
+2. 确认 Token / Key 是否有效
+3. 在青龙面板「系统通知」中手动测试
+4. 查看脚本日志是否有「发送通知失败」提示
 
 </details>
-
-<details>
-<summary><strong>Q: 订阅后创建了多个任务？</strong></summary>
-
-**解决方案：**
-
-1. 编辑订阅配置
-2. **白名单** 填写：`main`
-3. 删除多余任务
-4. 重新拉取订阅
-
-</details>
-
----
-
-## 📁 文件结构
-
-```
-RainYun/
-├── 📄 stealth.min.js       # 反检测脚本（支持自定义路径）
-├── 🐍 main.py              # 主入口，流程编排
-├── ⚙️ config.py            # 配置管理，解析环境变量
-├── 👤 account_parser.py    # 账号解析，多账号配置
-├── 🌐 api_client.py        # API客户端，封装雨云API
-├── 🖥️ server_manager.py    # 服务器管理，自动续费逻辑
-└── 🎯 captcha.py           # 验证码处理，图像识别
-```
 
 ---
 
 ## 📝 更新日志
 
-### v2.0.0 (2026-01-30)
+<details open>
+<summary><strong>当前版本</strong></summary>
 
-<div style="background: #e8f5e9; padding: 15px; border-radius: 8px; border-left: 4px solid #4caf50;">
+- ✅ 适配雨云新版 **Cap 人机验证**，引入干净浏览器模式（Xvfb 有头 + 不注入 stealth）
+- ✅ 新增 `clean_browser` 配置项，替代独立的 `CLEAN_BROWSER` 环境变量
+- ✅ 配置统一为单一环境变量 `RAINYUN_CONFIG`，移除旧版 `RAINYUN_ACCOUNT`
+- ✅ 主脚本重构为单文件 `RainYun/RainYun.py`
+- ✅ 新增配置生成器 `config-generator.html`
+- ✅ 签到积分识别适配新版页面结构
+- ✅ 续费摘要输出格式优化，多服务器逐块展示
+- ✅ 修复 Xvfb 进程残留、验证码刷新无等待等问题
 
-**🎉 重大更新**
+</details>
 
-本版本由 AI 全程开发，作者进行错误修正和优化
+<details>
+<summary><strong>历史版本</strong></summary>
 
-- ✅ 多账号管理，每个账号独立配置续费开关
-- ✅ 验证码识别优化，支持自定义重试次数（含无限重试）
-- ✅ 服务器自动续费，账号级精细控制
-- ✅ 积分余额保护，避免积分耗尽
-- ✅ 多渠道通知推送，执行结果汇总报告
-- ✅ 支持相对路径配置 stealth.min.js
-- ⚠️ 稳定性持续优化中
+- v2.0.0：多账号管理、账号级续费开关、验证码重试配置、积分余额保护、多渠道通知
+- v1.0.0：多账号轮询签到，容器环境迁移至青龙面板
 
-</div>
-
-### v1.0.0 (2026-01-26)
-
-- ✅ 多账号轮询签到
-- ✅ 容器环境迁移至青龙面板
+</details>
 
 ---
 
@@ -632,87 +420,28 @@ RainYun/
 
 ### 项目演进
 
-<table>
-<thead>
-<tr>
-<th width="15%">版本</th>
-<th width="20%">作者</th>
-<th width="35%">仓库</th>
-<th width="30%">贡献</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td align="center">原版</td>
-<td align="center">SerendipityR</td>
-<td><a href="https://github.com/SerendipityR-2022/Rainyun-Qiandao">Rainyun-Qiandao</a></td>
-<td>初始 Python 版本</td>
-</tr>
-<tr>
-<td align="center">二改</td>
-<td align="center">fatekey</td>
-<td><a href="https://github.com/fatekey/Rainyun-Qiandao">Rainyun-Qiandao</a></td>
-<td>Docker 化改造</td>
-</tr>
-<tr>
-<td align="center">三改</td>
-<td align="center">Jielumoon</td>
-<td><a href="https://github.com/Jielumoon/Rainyun-Qiandao">Rainyun-Qiandao</a></td>
-<td>稳定性优化 + 自动续费</td>
-</tr>
-<tr>
-<td align="center">本版本</td>
-<td align="center">你的用户名</td>
-<td>本仓库</td>
-<td>青龙面板适配 + 多账号管理</td>
-</tr>
-</tbody>
-</table>
-
-### 特别感谢
+| 版本 | 作者 | 仓库 | 贡献 |
+| --- | --- | --- | --- |
+| 原版 | SerendipityR | [Rainyun-Qiandao](https://github.com/SerendipityR-2022/Rainyun-Qiandao) | 初始 Python 版本 |
+| 二改 | fatekey | [Rainyun-Qiandao](https://github.com/fatekey/Rainyun-Qiandao) | Docker 化改造 |
+| 三改 | Jielumoon | [Rainyun-Qiandao](https://github.com/Jielumoon/Rainyun-Qiandao) | 稳定性优化 + 自动续费 |
+| 本版本 | LMTXQ | [Rainyun-QingLong](https://github.com/LMTXQ/Rainyun-QingLong) | 青龙适配 + Cap 验证 + 单文件重构 |
 
 感谢所有为本项目提供帮助和建议的开发者 ❤️
 
 ---
 
-## 📄 开源协议
-
-本项目基于 [MIT License](LICENSE) 开源
-
-```
-MIT License
-
-Copyright (c) 2026 你的用户名
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction...
-```
-
----
-
 ## ⚠️ 免责声明
 
-<div style="background: #fff3cd; padding: 15px; border-radius: 8px; border-left: 4px solid #ffc107;">
-
-**重要提示**
-
-- 本项目仅供 **学习交流** 使用
-- 请勿用于 **商业用途**
-- 使用本脚本所产生的 **一切后果** 由使用者自行承担
-- 作者不对任何损失或法律问题负责
-
-</div>
+- 本项目仅供 **学习交流** 使用，请勿用于商业用途
+- 使用本脚本所产生的 **一切后果** 由使用者自行承担，包括但不限于账号异常、积分变动、服务条款风险
+- 作者不对任何损失或法律问题负责，请遵守雨云官网的用户协议
 
 ---
 
-## 💬 问题反馈
+## 📄 开源协议
 
-如果遇到问题或有建议，欢迎：
-
-- 📮 提交 [Issue](https://github.com/LMTXQ/Rainyun-QingLong/issues)
-- 🔀 提交 [Pull Request](https://github.com/LMTXQ/Rainyun-QingLong/pulls)
-- 💬 Linux.DO私信 [Discussions](https://linux.do/u/t_acgn/summary)
+本项目基于 [MIT License](LICENSE) 开源。
 
 ---
 
@@ -720,8 +449,4 @@ in the Software without restriction...
 
 **如果这个项目对你有帮助，请给个 ⭐ Star 支持一下！**
 
-Made with ❤️ by [LMTXQ](https://github.com/LMTXQ)
-
 </div>
-
-

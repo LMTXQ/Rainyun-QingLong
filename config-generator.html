@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>雨云签到 RAINYUN_CONFIG 生成器</title>
+<style>
+:root{
+  --bg:#f4f6fa; --card:#ffffff; --primary:#2563eb; --primary-dark:#1e40af;
+  --border:#e5e7eb; --text:#1f2937; --muted:#6b7280; --danger:#dc2626;
+  --ok:#16a34a; --warn:#d97706; --code-bg:#0f172a;
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Microsoft YaHei",-apple-system,"PingFang SC","Segoe UI",sans-serif;background:var(--bg);color:var(--text);line-height:1.6;}
+header{background:linear-gradient(135deg,var(--primary-dark),var(--primary));color:#fff;padding:22px 20px;}
+header h1{margin:0 0 6px;font-size:22px;}
+header p{margin:0;font-size:13px;opacity:.85;}
+main{max-width:900px;margin:0 auto;padding:20px 16px 60px;}
+section{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:18px;margin-bottom:18px;}
+h2{font-size:17px;margin:0 0 4px;display:flex;align-items:center;gap:8px;}
+.sub{color:var(--muted);font-size:12.5px;margin:0 0 14px;}
+.section-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:4px;}
+button{cursor:pointer;border:none;border-radius:6px;font-size:13px;padding:7px 14px;background:var(--primary);color:#fff;transition:background .15s;}
+button:hover{background:var(--primary-dark);}
+button.ghost{background:#eef2ff;color:var(--primary);}
+button.ghost:hover{background:#e0e7ff;}
+button.danger{background:#fee2e2;color:var(--danger);padding:4px 10px;font-size:12px;}
+button.danger:hover{background:#fecaca;}
+input[type=text],input[type=password],textarea{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:#fff;color:var(--text);}
+input:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:var(--primary);}
+textarea{resize:vertical;font-family:Consolas,"Courier New",monospace;}
+.account-card{border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:12px;background:#fafbff;}
+.account-card .row{display:flex;gap:10px;margin-bottom:10px;flex-wrap:wrap;}
+.account-card .col{flex:1;min-width:180px;}
+.account-card label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px;}
+.pw-wrap{position:relative;}
+.pw-wrap button{position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;color:var(--muted);padding:2px 6px;font-size:12px;}
+.pw-wrap button:hover{color:var(--primary);background:none;}
+.chk-line{display:flex;align-items:center;gap:16px;padding:4px 0;}
+.chk-line label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);margin:0;cursor:pointer;}
+.card-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;}
+.card-head .title{font-weight:bold;font-size:13px;color:var(--primary-dark);}
+details{border:1px solid var(--border);border-radius:8px;margin-bottom:10px;background:#fff;}
+details summary{cursor:pointer;padding:10px 14px;font-weight:bold;font-size:14px;user-select:none;list-style:none;display:flex;align-items:center;gap:6px;}
+details summary::before{content:"▶";font-size:11px;transition:transform .15s;color:var(--muted);}
+details[open] summary::before{transform:rotate(90deg);}
+details .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;padding:4px 14px 14px;}
+.field label{display:block;font-size:12.5px;margin-bottom:4px;font-weight:600;}
+.field .desc{font-size:11.5px;color:var(--muted);margin-top:3px;min-height:16px;}
+.field .tag{font-size:10.5px;color:var(--muted);background:#f3f4f6;border-radius:4px;padding:1px 6px;margin-left:4px;font-weight:normal;}
+.badge-def{color:#9ca3af;}
+.mode-bar{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:10px;}
+.mode-bar label{display:flex;align-items:center;gap:5px;font-size:13px;cursor:pointer;}
+#output{min-height:200px;background:var(--code-bg);color:#e2e8f0;border:none;font-size:12.5px;line-height:1.5;}
+#warn-box{margin-top:8px;font-size:12.5px;display:none;border-radius:6px;padding:8px 12px;}
+#warn-box.err{display:block;background:#fee2e2;color:var(--danger);}
+#warn-box.tip{display:block;background:#fef3c7;color:#92400e;}
+.import-area{margin-top:16px;border-top:1px dashed var(--border);padding-top:14px;}
+.import-area h3{font-size:14px;margin:0 0 8px;}
+#import-area{min-height:90px;}
+.actions{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap;}
+.hint{background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 14px;font-size:12.5px;color:#1e3a8a;margin-top:12px;}
+.hint code{background:#dbeafe;padding:1px 5px;border-radius:4px;font-size:12px;}
+footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
+@media (max-width:600px){ .account-card .col{min-width:100%;} }
+</style>
+</head>
+<body>
+<header>
+  <h1>雨云签到 RAINYUN_CONFIG 生成器</h1>
+  <p>多账号签到 / 自动续费 — 单环境变量配置，生成后粘贴到青龙面板环境变量 RAINYUN_CONFIG</p>
+</header>
+
+<main>
+  <!-- 导入 -->
+  <section style="border-color:#bfdbfe;background:#f8faff;">
+    <h2>⤵ 导入已有配置（可选）</h2>
+    <p class="sub">支持：新版 <code>RAINYUN_CONFIG</code>（含 accounts）、旧版 <code>RAINYUN_CONFIG</code>（纯配置）、旧版 <code>RAINYUN_ACCOUNT</code> 数组、本工具保存的 .json 文件。粘贴文本或选择文件后点「导入」。</p>
+    <textarea id="import-area" spellcheck="false" placeholder='粘贴 JSON：如 {"accounts":[["账号","密码","true","apikey"]]} 或旧版 [["账号","密码"]]'></textarea>
+    <div class="actions" style="margin-top:8px">
+      <button class="ghost" id="import-btn">⤵ 导入并填充表单</button>
+      <button class="ghost" id="file-btn">📁 选择 .json 文件</button>
+      <input type="file" id="file-input" accept=".json,.txt" style="display:none">
+      <label style="font-size:13px;color:var(--muted);display:flex;align-items:center;gap:5px;margin-left:6px">
+        <input type="checkbox" id="append-mode"> 追加到现有账号（不勾选则替换）
+      </label>
+    </div>
+  </section>
+
+  <!-- 账号配置 -->
+  <section>
+    <div class="section-head">
+      <h2>① 账号配置（accounts）</h2>
+      <button id="add-account">+ 添加账号</button>
+    </div>
+    <p class="sub">每个账号：[账号, 密码, 自动续费, API Key, 续费黑名单]，后三项可选。API Key 用于积分查询与自动续费。</p>
+    <div id="account-list"></div>
+    <div id="account-empty-tip" class="sub" style="color:var(--warn);">尚未添加账号，点击右上角「+ 添加账号」开始。</div>
+  </section>
+
+  <!-- 全局配置 -->
+  <section>
+    <h2>② 全局配置（可选）</h2>
+    <p class="sub">留空表示使用默认值。「精简模式」下只导出与默认值不同的字段。</p>
+    <div id="config-groups"></div>
+  </section>
+
+  <!-- 输出 -->
+  <section>
+    <h2>③ 生成结果</h2>
+    <div class="mode-bar">
+      <label><input type="radio" name="mode" value="smart" checked> 精简（仅非默认值）</label>
+      <label><input type="radio" name="mode" value="full"> 完整（所有字段）</label>
+      <span style="flex:1"></span>
+      <button id="copy-btn">📋 复制</button>
+    </div>
+    <textarea id="output" readonly spellcheck="false" placeholder="生成结果将实时显示在这里……"></textarea>
+    <div id="warn-box"></div>
+    <div class="actions">
+      <button class="ghost" id="download-btn">⬇ 保存为 .json 文件</button>
+      <button class="ghost" id="reset-btn">🗑 清空全部</button>
+    </div>
+    <div class="hint">
+      使用方法：复制生成结果，在青龙面板「环境变量」中新建 <code>RAINYUN_CONFIG</code> 并粘贴为值即可。
+      脚本仅读取 <code>RAINYUN_CONFIG</code>，旧版独立变量 <code>RAINYUN_ACCOUNT</code> 已不再支持。
+    </div>
+  </section>
+
+  <footer>数据仅在本浏览器内处理与保存（localStorage），不会上传到任何服务器。</footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  // ===== 与 RainYun.py DEFAULT_CONFIG 保持一致的默认值 =====
+  var DEFAULTS = {
+    timeout: 20,
+    max_delay: 5,
+    similarity_threshold: 0.4,
+    captcha_retry_limit: 10,
+    captcha_retry_timeout: 60,
+    download_max_retries: 3,
+    download_retry_delay: 2,
+    download_timeout: 10,
+    api_base_url: "https://api.v2.rainyun.com",
+    api_request_timeout: 10,
+    api_max_retries: 3,
+    api_retry_delay: 2,
+    renew_days: 7,
+    renew_threshold_days: 3,
+    min_points_reserve: 5000,
+    points_to_cny_rate: 2000,
+    signin_getpoints_by_api: true,
+    clean_browser: true,
+    stealth_js_path: "../tools/stealth.min.js"
+  };
+
+  var GROUPS = [
+    { name: "🛠 基础", fields: [
+      { key: "timeout", label: "页面超时（秒）", type: "int", desc: "Selenium 等待页面元素的超时时间" },
+      { key: "max_delay", label: "最大随机延时（分钟）", type: "int", desc: "每个账号签到前的随机延时上限" },
+      { key: "similarity_threshold", label: "验证码相似度阈值", type: "float", desc: "低于该值判定识别失败并重试" },
+      { key: "clean_browser", label: "干净浏览器模式", type: "bool", desc: "开启=有头+Xvfb，可过 Cap 人机验证；关闭=无头+stealth 旧模式，Cap 大概率失败" }
+    ]},
+    { name: "🤖 验证码", fields: [
+      { key: "captcha_retry_limit", label: "重试次数上限", type: "int", desc: "-1 表示无限重试" },
+      { key: "captcha_retry_timeout", label: "最大退避时长（秒）", type: "int", desc: "指数退避的等待上限" }
+    ]},
+    { name: "📥 图片下载", fields: [
+      { key: "download_max_retries", label: "下载重试次数", type: "int", desc: "" },
+      { key: "download_retry_delay", label: "重试间隔（秒）", type: "int", desc: "" },
+      { key: "download_timeout", label: "下载超时（秒）", type: "int", desc: "" }
+    ]},
+    { name: "🌐 API", fields: [
+      { key: "api_base_url", label: "API 地址", type: "str", desc: "雨云 API 基础地址" },
+      { key: "api_request_timeout", label: "请求超时（秒）", type: "int", desc: "" },
+      { key: "api_max_retries", label: "请求重试次数", type: "int", desc: "" },
+      { key: "api_retry_delay", label: "重试间隔（秒）", type: "int", desc: "" }
+    ]},
+    { name: "💰 自动续费", fields: [
+      { key: "renew_days", label: "续费天数", type: "int", desc: "每次续费的天数" },
+      { key: "renew_threshold_days", label: "触发阈值（天）", type: "int", desc: "剩余天数 ≤ 该值时触发续费" },
+      { key: "min_points_reserve", label: "最低保留积分", type: "int", desc: "续费后积分不得低于该值" }
+    ]},
+    { name: "⚙️ 其他", fields: [
+      { key: "points_to_cny_rate", label: "积分兑人民币汇率", type: "int", desc: "多少积分 = 1 元，用于日志显示" },
+      { key: "signin_getpoints_by_api", label: "用 API 获取积分", type: "bool", desc: "开启后签到积分走 API 查询（需配置 API Key）" },
+      { key: "stealth_js_path", label: "反检测脚本路径", type: "str", desc: "stealth.min.js 相对主脚本的路径（仅关闭干净浏览器模式时生效）" }
+    ]}
+  ];
+
+  var LS_KEY = "rainyun-config-generator-v1";
+  var accounts = [];   // {username, password, auto_renew, api_key, blacklist}
+  var configEls = {}; // key -> input element
+
+  // ===== 工具函数 =====
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function str(v) { return (v === null || v === undefined) ? "" : String(v); }
+
+  function normalizeBlacklist(s) {
+    return str(s).split(/[|,，、;\s]+/).filter(Boolean).join("|");
+  }
+  function truthy(v) {
+    return v === true || str(v).trim().toLowerCase() in { "true": 1, "1": 1, "yes": 1, "on": 1 };
+  }
+
+  // ===== 账号渲染 =====
+  function renderAccounts() {
+    var box = $("account-list");
+    box.innerHTML = "";
+    $("account-empty-tip").style.display = accounts.length ? "none" : "block";
+
+    accounts.forEach(function (a, i) {
+      var card = document.createElement("div");
+      card.className = "account-card";
+      card.innerHTML =
+        '<div class="card-head"><span class="title">账号 ' + (i + 1) + '</span>' +
+        '<button class="danger" data-action="remove" data-idx="' + i + '">✕ 删除</button></div>' +
+        '<div class="row">' +
+        '  <div class="col"><label>账号（必填）</label><input type="text" data-field="username" data-idx="' + i + '" placeholder="手机号 / 邮箱" value="' + esc(a.username) + '"></div>' +
+        '  <div class="col"><label>密码（必填）</label><div class="pw-wrap">' +
+        '    <input type="password" data-field="password" data-idx="' + i + '" placeholder="登录密码" value="' + esc(a.password) + '">' +
+        '    <button type="button" data-action="toggle-pw" data-idx="' + i + '">👁</button></div></div>' +
+        '</div>' +
+        '<div class="row">' +
+        '  <div class="col" style="flex:0 0 130px"><label>&nbsp;</label><div class="chk-line"><label>' +
+        '    <input type="checkbox" data-field="auto_renew" data-idx="' + i + '"' + (a.auto_renew ? " checked" : "") + '> 自动续费</label></div></div>' +
+        '  <div class="col"><label>API Key（续费 / 积分查询需要）</label><input type="text" data-field="api_key" data-idx="' + i + '" placeholder="雨云控制台获取，可留空" value="' + esc(a.api_key) + '"></div>' +
+        '</div>' +
+        '<div class="row" style="margin-bottom:0"><div class="col"><label>续费黑名单（服务器 ID，多个用 | 分隔）</label>' +
+        '  <input type="text" data-field="blacklist" data-idx="' + i + '" placeholder="如 9768|5432，留空表示不排除" value="' + esc(a.blacklist) + '"></div></div>';
+      box.appendChild(card);
+    });
+  }
+
+  // ===== 全局配置渲染 =====
+  function renderConfig() {
+    var wrap = $("config-groups");
+    wrap.innerHTML = "";
+    GROUPS.forEach(function (g) {
+      var d = document.createElement("details");
+      var html = "<summary>" + esc(g.name) + "</summary><div class='grid'>";
+      g.fields.forEach(function (f) {
+        var def = DEFAULTS[f.key];
+        html += "<div class='field'><label>" + esc(f.label) +
+          ' <span class="tag badge-def">默认 ' + esc(def) + "</span></label>";
+        if (f.type === "bool") {
+          html += '<div class="chk-line"><label><input type="checkbox" data-config="' + f.key + '"' + (def ? " checked" : "") + "> " + esc(f.label) + "</label></div>";
+        } else {
+          html += '<input type="text" data-config="' + f.key + '" inputmode="' + (f.type === "str" ? "text" : "decimal") + '" placeholder="' + esc(def) + '">';
+        }
+        html += '<div class="desc">' + esc(f.desc) + "</div></div>";
+      });
+      html += "</div>";
+      d.innerHTML = html;
+      wrap.appendChild(d);
+    });
+    wrap.querySelectorAll("[data-config]").forEach(function (el) {
+      configEls[el.getAttribute("data-config")] = el;
+      el.addEventListener("input", onGenerate);
+      el.addEventListener("change", onGenerate);
+    });
+  }
+
+  // ===== 生成 JSON =====
+  function readConfigValue(key, type) {
+    var el = configEls[key];
+    var raw = type === "bool" ? el.checked : el.value.trim();
+    if (type !== "bool" && raw === "") return { isDefault: true, value: DEFAULTS[key] };
+    var v;
+    if (type === "int") { v = parseInt(raw, 10); if (isNaN(v)) return { isDefault: true, value: DEFAULTS[key] }; }
+    else if (type === "float") { v = parseFloat(raw); if (isNaN(v)) return { isDefault: true, value: DEFAULTS[key] }; }
+    else if (type === "bool") { v = !!raw; }
+    else { v = raw; }
+    return { isDefault: type !== "bool" ? v === DEFAULTS[key] : v === DEFAULTS[key], value: v };
+  }
+
+  function generate() {
+    var mode = document.querySelector("input[name=mode]:checked").value;
+    var out = { accounts: [] };
+    var warns = [];
+    var validCount = 0;
+
+    accounts.forEach(function (a, i) {
+      var u = a.username.trim(), p = a.password.trim();
+      if (!u && !p) return; // 整行为空，跳过
+      if (!u || !p) { warns.push("账号 " + (i + 1) + " 的账号或密码为空，已跳过该账号"); return; }
+      var item = [u, p, a.auto_renew ? "true" : "false"];
+      var bl = normalizeBlacklist(a.blacklist);
+      if (a.api_key.trim() || bl) item.push(a.api_key.trim());
+      if (bl) item.push(bl);
+      out.accounts.push(item);
+      validCount++;
+    });
+
+    if (validCount === 0) warns.push("没有可用账号：脚本启动时会因缺少 accounts 直接退出");
+
+    GROUPS.forEach(function (g) {
+      g.fields.forEach(function (f) {
+        var r = readConfigValue(f.key, f.type);
+        if (mode === "full" || !r.isDefault) out[f.key] = r.value;
+      });
+    });
+
+    // accounts 放最前面，便于查看
+    var ordered = { accounts: out.accounts };
+    Object.keys(out).forEach(function (k) { if (k !== "accounts") ordered[k] = out[k]; });
+
+    $("output").value = JSON.stringify(ordered, null, 2);
+
+    var box = $("warn-box");
+    if (warns.length) {
+      box.className = "err";
+      box.textContent = "⚠ " + warns.join("；");
+    } else if (validCount > 0) {
+      box.className = "tip";
+      box.textContent = "✓ 配置有效：" + validCount + " 个账号" +
+        (mode === "smart" ? "，精简模式仅导出非默认字段" : "，完整模式导出所有字段");
+    } else {
+      box.className = ""; box.style.display = "none";
+    }
+    save();
+  }
+  function onGenerate() { generate(); }
+
+  // ===== 导入 =====
+  function parseImportText(text) {
+    var data;
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      // 尝试单引号转双引号（旧版常见写法）
+      try { data = JSON.parse(text.replace(/'/g, '"')); }
+      catch (e2) { throw new Error("JSON 解析失败：" + e.message); }
+    }
+    return data;
+  }
+
+  function importFromData(data, append) {
+    var rawAccounts = null;
+    if (Array.isArray(data)) {
+      rawAccounts = data; // 旧版 RAINYUN_ACCOUNT 数组
+    } else if (data && typeof data === "object") {
+      rawAccounts = data.accounts;
+      if (typeof rawAccounts === "string") {
+        try { rawAccounts = JSON.parse(rawAccounts.replace(/'/g, '"')); }
+        catch (e) { rawAccounts = null; }
+      }
+      // 导入其他配置字段
+      GROUPS.forEach(function (g) {
+        g.fields.forEach(function (f) {
+          if (data[f.key] !== undefined) {
+            var el = configEls[f.key];
+            if (f.type === "bool") el.checked = !!data[f.key];
+            else el.value = str(data[f.key]);
+          }
+        });
+      });
+    }
+
+    if (!rawAccounts || !rawAccounts.length) {
+      // 旧版 RAINYUN_CONFIG：只有全局配置没有 accounts，配置字段已回填，账号保持不变
+      if (data && typeof data === "object" && !Array.isArray(data)) {
+        generate();
+        alert("导入成功：已导入全局配置（内容中没有账号数据，现有账号保持不变）");
+        return true;
+      }
+      alert("未在内容中找到账号数据。支持：{\"accounts\": [...]}、旧版 [[账号,密码],...] 或旧版纯配置 JSON");
+      return false;
+    }
+
+    var imported = rawAccounts.map(function (item) {
+      if (!Array.isArray(item)) item = [];
+      var bl = item[4] !== undefined ? (Array.isArray(item[4]) ? item[4].join("|") : str(item[4])) : "";
+      return {
+        username: str(item[0]),
+        password: str(item[1]),
+        auto_renew: truthy(item[2]),
+        api_key: str(item[3] || ""),
+        blacklist: normalizeBlacklist(bl)
+      };
+    }).filter(function (a) { return a.username || a.password; });
+
+    if (!imported.length) {
+      alert("解析到 0 个有效账号（每项至少需要账号和密码）");
+      return false;
+    }
+
+    accounts = append ? accounts.concat(imported) : imported;
+    renderAccounts();
+    generate();
+    alert("导入成功：" + imported.length + " 个账号" + (append ? "（已追加）" : ""));
+    return true;
+  }
+
+  function doImport() {
+    var text = $("import-area").value.trim();
+    if (!text) { alert("请先粘贴需要导入的 JSON，或点「选择 .json 文件」"); return; }
+    try {
+      importFromData(parseImportText(text), $("append-mode").checked);
+    } catch (e) {
+      alert(e.message);
+      return;
+    }
+    $("import-area").value = "";
+  }
+
+  function doImportFile(file) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        if (importFromData(parseImportText(String(reader.result)), $("append-mode").checked)) {
+          $("import-area").value = "";
+        }
+      } catch (e) { alert("文件解析失败：" + e.message); }
+    };
+    reader.onerror = function () { alert("文件读取失败"); };
+    reader.readAsText(file, "utf-8");
+  }
+
+  // ===== 复制 / 下载 / 清空 =====
+  function doCopy() {
+    var text = $("output").value;
+    if (!text) { alert("没有可复制的内容"); return; }
+    function fallback() {
+      var ta = $("output");
+      ta.removeAttribute("readonly");
+      ta.select();
+      try { document.execCommand("copy"); } catch (e) {}
+      ta.setAttribute("readonly", "readonly");
+      window.getSelection().removeAllRanges();
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        var btn = $("copy-btn"); btn.textContent = "✅ 已复制";
+        setTimeout(function () { btn.textContent = "📋 复制"; }, 1500);
+      }, fallback);
+    } else fallback();
+  }
+
+  function doDownload() {
+    var text = $("output").value;
+    if (!text) { alert("没有可保存的内容"); return; }
+    var blob = new Blob([text], { type: "application/json;charset=utf-8" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "RAINYUN_CONFIG.json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  function doReset() {
+    if (!confirm("确定清空所有账号与配置吗？")) return;
+    accounts = [];
+    localStorage.removeItem(LS_KEY);
+    renderAccounts();
+    renderConfig();
+    generate();
+  }
+
+  // ===== 本地保存 =====
+  function save() {
+    try {
+      var vals = {};
+      GROUPS.forEach(function (g) {
+        g.fields.forEach(function (f) {
+          var el = configEls[f.key];
+          vals[f.key] = f.type === "bool" ? el.checked : el.value;
+        });
+      });
+      localStorage.setItem(LS_KEY, JSON.stringify({
+        accounts: accounts,
+        values: vals,
+        mode: document.querySelector("input[name=mode]:checked").value
+      }));
+    } catch (e) { /* 忽略存储异常（隐私模式等） */ }
+  }
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (!raw) return false;
+      var data = JSON.parse(raw);
+      if (Array.isArray(data.accounts)) {
+        accounts = data.accounts.map(function (a) {
+          return {
+            username: str(a.username), password: str(a.password),
+            auto_renew: !!a.auto_renew, api_key: str(a.api_key),
+            blacklist: str(a.blacklist)
+          };
+        });
+      }
+      if (data.values) {
+        GROUPS.forEach(function (g) {
+          g.fields.forEach(function (f) {
+            if (data.values[f.key] === undefined) return;
+            var el = configEls[f.key];
+            if (f.type === "bool") el.checked = !!data.values[f.key];
+            else el.value = str(data.values[f.key]);
+          });
+        });
+      }
+      if (data.mode) {
+        var r = document.querySelector("input[name=mode][value=" + data.mode + "]");
+        if (r) r.checked = true;
+      }
+      return accounts.length > 0;
+    } catch (e) { return false; }
+  }
+
+  // ===== 事件绑定 =====
+  $("add-account").addEventListener("click", function () {
+    accounts.push({ username: "", password: "", auto_renew: false, api_key: "", blacklist: "" });
+    renderAccounts();
+    generate();
+    var inputs = $("account-list").querySelectorAll("input[data-field=username]");
+    if (inputs.length) inputs[inputs.length - 1].focus();
+  });
+
+  $("account-list").addEventListener("input", function (e) {
+    var t = e.target;
+    var field = t.getAttribute && t.getAttribute("data-field");
+    if (!field) return;
+    var i = parseInt(t.getAttribute("data-idx"), 10);
+    if (field === "auto_renew") accounts[i].auto_renew = t.checked;
+    else accounts[i][field] = t.value;
+    generate();
+  });
+  $("account-list").addEventListener("change", function (e) {
+    var t = e.target;
+    if (t.getAttribute("data-field") === "auto_renew") {
+      accounts[parseInt(t.getAttribute("data-idx"), 10)].auto_renew = t.checked;
+      generate();
+    }
+  });
+  $("account-list").addEventListener("click", function (e) {
+    var btn = e.target.closest("button");
+    if (!btn) return;
+    var i = parseInt(btn.getAttribute("data-idx"), 10);
+    if (btn.getAttribute("data-action") === "remove") {
+      accounts.splice(i, 1);
+      renderAccounts();
+      generate();
+    } else if (btn.getAttribute("data-action") === "toggle-pw") {
+      var pw = $("account-list").querySelector('input[data-field=password][data-idx="' + i + '"]');
+      if (pw) pw.type = pw.type === "password" ? "text" : "password";
+    }
+  });
+
+  document.querySelectorAll("input[name=mode]").forEach(function (r) {
+    r.addEventListener("change", generate);
+  });
+  $("copy-btn").addEventListener("click", doCopy);
+  $("download-btn").addEventListener("click", doDownload);
+  $("reset-btn").addEventListener("click", doReset);
+  $("import-btn").addEventListener("click", doImport);
+  $("file-btn").addEventListener("click", function () { $("file-input").click(); });
+  $("file-input").addEventListener("change", function () {
+    if (this.files && this.files[0]) doImportFile(this.files[0]);
+    this.value = ""; // 允许重复选择同一文件
+  });
+
+  // ===== 初始化 =====
+  renderConfig();
+  var restored = load();
+  renderAccounts();
+  if (!restored && accounts.length === 0) {
+    accounts.push({ username: "", password: "", auto_renew: false, api_key: "", blacklist: "" });
+    renderAccounts();
+  }
+  generate();
+})();
+</script>
+</body>
+</html>
