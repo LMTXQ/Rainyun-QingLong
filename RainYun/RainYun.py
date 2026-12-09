@@ -1280,6 +1280,73 @@ def inject_stealth_js(driver, config: dict):
     logger.info("✅ 已注入 stealth.min.js 反检测脚本")
 
 
+def _inject_login_hook(driver) -> None:
+    """注入网络钩子，记录登录相关接口的响应体，便于定位登录失败原因"""
+    try:
+        driver.execute_script(
+            "if(window.__rainyunResp) return;"
+            "window.__rainyunResp=[];"
+            "function rec(url,status,body){"
+            "try{if(!/login|auth|passport/i.test(url||''))return;"
+            "if(window.__rainyunResp.length>=10)return;"
+            "window.__rainyunResp.push({url:String(url).slice(0,120),status:status,"
+            "body:String(body||'').slice(0,300)});"
+            "}catch(e){}}"
+            "var f=window.fetch;"
+            "if(f){window.fetch=function(){"
+            "var a=arguments;"
+            "var u=(typeof a[0]==='string')?a[0]:(a[0]&&a[0].url)||'';"
+            "return f.apply(this,a).then(function(r){"
+            "try{r.clone().text().then(function(t){rec(u,r.status,t);}).catch(function(){});}catch(e){}"
+            "return r;});};}"
+            "var op=XMLHttpRequest.prototype.open;"
+            "var sd=XMLHttpRequest.prototype.send;"
+            "XMLHttpRequest.prototype.open=function(m,u){this.__u=u;return op.apply(this,arguments);};"
+            "XMLHttpRequest.prototype.send=function(){"
+            "var x=this;"
+            "x.addEventListener('load',function(){rec(x.__u,x.status,x.responseText);});"
+            "return sd.apply(this,arguments);};"
+        )
+    except Exception as e:
+        logger.warning(f"   登录网络钩子注入失败: {e}")
+
+
+def _login_server_hint(driver) -> str:
+    """读取登录接口响应中的错误信息（依赖 _inject_login_hook 注入的钩子）"""
+    try:
+        items = driver.execute_script("return window.__rainyunResp || [];") or []
+    except Exception:
+        return ""
+
+    hints = []
+    for item in items:
+        body = str(item.get("body") or "").strip()
+        try:
+            data = json.loads(body)
+        except Exception:
+            data = None
+
+        if isinstance(data, dict):
+            parts = []
+            for key in ("code", "msg", "message", "error", "errmsg"):
+                if data.get(key) not in (None, ""):
+                    parts.append(f"{key}={data[key]}")
+            inner = data.get("data")
+            if isinstance(inner, dict):
+                for key in ("msg", "message", "error"):
+                    if inner.get(key):
+                        parts.append(f"data.{key}={inner[key]}")
+            text = ", ".join(parts) if parts else body[:200]
+        else:
+            text = body[:200]
+
+        if text:
+            hints.append(f"[{item.get('status')}] {text}")
+
+    # 去重且保持顺序
+    return " | ".join(dict.fromkeys(hints))
+
+
 def do_login(ctx: RuntimeContext, username: str, password: str) -> bool:
     """执行登录"""
     try:
@@ -1296,6 +1363,9 @@ def do_login(ctx: RuntimeContext, username: str, password: str) -> bool:
         password_elem = ctx.wait.until(EC.visibility_of_element_located((By.NAME, "login-password")))
         login_btn = ctx.wait.until(EC.element_to_be_clickable((By.XPATH, "//button[@type='submit' and contains(., '登')]")))
 
+        # 在提交登录前注入网络钩子，捕获登录接口的响应体
+        _inject_login_hook(ctx.driver)
+
         logger.info("✅ 登录表单元素加载完成")
         logger.info("📝 输入账号密码")
         username_elem.send_keys(username)
@@ -1304,26 +1374,68 @@ def do_login(ctx: RuntimeContext, username: str, password: str) -> bool:
         logger.info("🖱️  点击登录按钮")
         login_btn.click()
         logger.info("⏳ 正在登录中，耗时较长请稍等……")
-        time.sleep(3)
 
-        # 处理登录验证码
-        try:
-            logger.info("🔍 检查是否触发登录验证码...")
-            ctx.wait.until(EC.visibility_of_element_located((By.ID, "tcaptcha_iframe_dy")))
-            logger.warning("⚠️  触发登录验证码！")
+        # 同时观察腾讯滑块、Cap 验证码是否出现，以及 URL 是否已离开登录页
+        logger.info("🔍 检查是否触发登录验证码...")
+        captcha_kind = None
+        deadline = time.time() + ctx.config["timeout"]
+        while time.time() < deadline:
+            if ctx.driver.find_elements(By.ID, "tcaptcha_iframe_dy"):
+                captcha_kind = "tcaptcha"
+                break
+            if ctx.driver.find_elements(By.CSS_SELECTOR, "cap-widget"):
+                captcha_kind = "cap"
+                break
+            if "/auth/login" not in ctx.driver.current_url:
+                break
+            time.sleep(0.5)
+
+        if captcha_kind == "tcaptcha":
+            logger.warning("⚠️  触发腾讯滑块验证码！")
             ctx.driver.switch_to.frame("tcaptcha_iframe_dy")
-
             if not process_captcha(ctx, ctx.config):
                 logger.error("❌ 登录验证码处理失败")
                 return False
-
             logger.info("✅ 登录验证码处理成功")
-        except TimeoutException:
+            ctx.driver.switch_to.default_content()
+        elif captcha_kind == "cap":
+            logger.warning("⚠️  触发 Cap 人机验证！")
+            if not solve_cap_captcha(ctx):
+                logger.error("❌ Cap 人机验证处理失败")
+                return False
+            logger.info("✅ Cap 人机验证处理成功")
+            # 部分场景验证通过后仍需点弹窗确认，找不到则交给后续重新提交
+            ok_clicked = ctx.driver.execute_script(
+                "const btns=Array.from(document.querySelectorAll('button'));"
+                "const t=btns.find(function(b){"
+                "const x=(b.innerText||'').trim();"
+                "const r=b.getBoundingClientRect();"
+                "return (x==='OK'||x==='确定'||x==='确认')&&!b.disabled&&r.width>0&&r.height>0;});"
+                "if(t){t.click();return true;} return false;"
+            )
+            if ok_clicked:
+                logger.info("   已点击人机验证弹窗确认按钮")
+        else:
             logger.info("✅ 未触发登录验证码")
 
-        ctx.driver.switch_to.default_content()
+        # 等待跳转完成，URL 离开登录页即视为已提交
         logger.info("⏳ 等待页面跳转...")
-        time.sleep(5)
+        jump_deadline = time.time() + 10
+        while time.time() < jump_deadline and "/auth/login" in ctx.driver.current_url:
+            time.sleep(0.5)
+
+        # 仍停留在登录页时重新提交一次，兼容前端未接收点击的情况
+        if "/auth/login" in ctx.driver.current_url:
+            logger.warning("⚠️  仍在登录页，尝试重新点击登录按钮...")
+            try:
+                ctx.driver.find_element(
+                    By.XPATH, "//button[@type='submit' and contains(., '登')]"
+                ).click()
+                re_deadline = time.time() + 10
+                while time.time() < re_deadline and "/auth/login" in ctx.driver.current_url:
+                    time.sleep(0.5)
+            except Exception as e:
+                logger.warning(f"   重新点击登录按钮失败: {e}")
 
         # 验证登录状态
         current_url = ctx.driver.current_url
@@ -1333,6 +1445,7 @@ def do_login(ctx: RuntimeContext, username: str, password: str) -> bool:
         if "dashboard" not in current_url:
             logger.error(f"❌ 登录失败！未跳转到控制台页面")
             logger.error(f"   当前URL: {current_url}")
+            logger.error(f"   服务端响应: {_login_server_hint(ctx.driver) or '（未捕获到登录接口响应）'}")
             return False
 
         # 获取用户名
@@ -1445,29 +1558,6 @@ def solve_cap_captcha(ctx: RuntimeContext) -> bool:
                 logger.info("   ✓ 人机验证组件已完成")
         except TimeoutException:
             logger.warning("   人机验证组件未报告完成，交由业务状态判定")
-
-        # 诊断：读取组件内部已签发的 token 与弹窗状态，判断 token 是否交接成功
-        try:
-            detail = ctx.driver.execute_script(
-                "const w=document.querySelector('cap-widget');"
-                "const d=document.querySelector('.cap-captcha-dialog');"
-                "let st=null;"
-                "if(w&&w.shadowRoot){"
-                "  const c=w.shadowRoot.querySelector('.captcha');"
-                "  st=c?c.getAttribute('data-state'):null;"
-                "}"
-                "return {token:w?(w.token||null):null,state:st,dialog:!!d};"
-            )
-            if not isinstance(detail, dict):
-                detail = {}
-            logger.info(
-                f"   验证详情: token={'有' if detail.get('token') else '无'}, "
-                f"data-state={detail.get('state')}, 弹窗存在={detail.get('dialog')}"
-            )
-            if detail.get("token"):
-                logger.info(f"   token 前12位: {str(detail.get('token'))[:12]}...")
-        except Exception as e:
-            logger.warning(f"   验证详情读取失败: {e}")
 
         return True
     except Exception as e:
@@ -1692,8 +1782,12 @@ def sign_in_rainyun(account: Account, config: dict) -> AccountResult:
         )
 
 
-        # 执行登录
+        # 执行登录（失败重试一次，规避偶发的渲染/网络抖动）
         result.login_success = do_login(ctx, account.username, account.password)
+        if not result.login_success:
+            logger.warning("⚠️  登录失败，准备重试一次...")
+            time.sleep(3)
+            result.login_success = do_login(ctx, account.username, account.password)
         if not result.login_success:
             result.error_msg = "登录失败"
             logger.error("❌ 登录失败，跳过该账号")
