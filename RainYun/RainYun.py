@@ -5,12 +5,22 @@
 功能:
 1. 多账号自动签到
 2. 服务器自动续费
-3. 智能验证码处理
+3. Cap 人机验证处理
 4. 详细日志与报告
+5. 代理支持（账号级三态覆盖全局：独立代理/强制直连/跟随全局；全局固定链接或节点池轮换）
 
 配置（仅需一个环境变量 RAINYUN_CONFIG，JSON 对象）:
-    {"accounts": [["账号", "密码", "自动续费(true/false)", "API Key", "续费黑名单"], ...]}
+    {"accounts": [["账号", "密码", "自动续费(true/false)", "API Key", "续费黑名单", "代理(可选)"], ...]}
+    - 第 6 位代理字段：""=跟随全局 / "off"=强制直连 / "http://ip:port"=账号独立代理
     - 其他可选字段见 Config.DEFAULT_CONFIG
+
+文件结构（按职责三族组织；调用纪律：流程 → 功能 → 环境/数据载体，禁止反向依赖）:
+    数据载体: 字段容器（AccountResult / BrowserProfile / RuntimeContext 为 dataclass，
+              Account 为普通类，仅做字段归一化；AccountResult.is_success 为单行判定）
+    环境族:   日志 / 配置 / 账号 / 代理池 / 浏览器 / 运行上下文的装配
+    功能族:   Cap 人机验证 / 开放 API / 续费业务 / 页面观察 / 报告通知
+    流程族:   do_login / do_sign_in / _do_sign_in_once / query_points /
+              execute_auto_renew / sign_in_rainyun / main
 """
 import atexit
 import json
@@ -18,19 +28,18 @@ import logging
 import os
 import random
 import re
+import socket
 import subprocess
 import sys
-import tempfile
 import time
-import shutil
+import traceback
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import List, Dict, Tuple
+from typing import List, Dict, Tuple, Optional
 from dataclasses import dataclass
 
 # 第三方库导入
 try:
-    import cv2
-    import ddddocr
     import requests
     from selenium import webdriver
     from selenium.common import TimeoutException
@@ -39,29 +48,118 @@ try:
     from selenium.webdriver.support import expected_conditions as EC
     from selenium.webdriver.chrome.options import Options
     from selenium.webdriver.chrome.service import Service
-    from selenium.webdriver.common.action_chains import ActionChains
 except ImportError as e:
     print(f"❌ 缺少依赖库: {e}")
     print("【Python 依赖】青龙「依赖管理 → Python3」安装：")
-    print("  opencv-python ddddocr requests selenium")
+    print("  requests selenium")
     print("【系统依赖】青龙「依赖管理 → Linux」安装：")
     print("  chromium chromium-driver xvfb")
     print("提示：chromium 与 chromium-driver 版本必须一致，可用 --version 核对")
     sys.exit(1)
 
-# 配置常量
-__AUTHOR__ = "扣子"
+# 雨云站点与页面常量（页面改版时优先检查这里）
+URL_LOGIN = "https://app.rainyun.com/auth/login"
+URL_EARN = "https://app.rainyun.com/account/reward/earn"
+SIGNIN_REWARD_TEXT = "500 积分"   # 签到弹窗中优先选择的奖励文案
+
+# 签到入口 badge 文案关键词组（classify_checkin_button 消费）
+DONE_KEYWORDS = ("已完成", "已签到", "已领取", "已领取奖励", "今日已领取")
+BLOCKED_KEYWORDS = ("需绑定", "去绑定", "请绑定", "未绑定", "需实名", "去实名", "未实名")
+CLAIM_KEYWORDS = ("去签到", "签到", "领取", "立即领取", "去领取")
 
 # 全局日志配置
 logger = logging.getLogger(__name__)
 
 
 # ------------------------------
-# 配置管理模块
+# 数据载体模块（零业务逻辑，被所有族引用）
 # ------------------------------
 
+class Account:
+    """账号数据类"""
+
+    def __init__(self, username: str, password: str, auto_renew: bool = False, api_key: str = "", renew_blacklist: set = None, proxy: str = ""):
+        self.username = username
+        self.password = password
+        self.auto_renew = auto_renew
+        self.api_key = api_key
+        self.renew_blacklist = renew_blacklist or set()
+        # 账号级代理（三态）：""=跟随全局 / "off"=强制直连 / 代理串=账号独立代理
+        self.proxy = proxy
+
+    def __repr__(self):
+        return f"Account(username={self.username}, auto_renew={self.auto_renew}, has_api_key={bool(self.api_key)}, has_proxy={bool(self.proxy)})"
+
+
+@dataclass
+class AccountResult:
+    """单个账号执行结果"""
+    username: str
+    login_success: bool = False
+    sign_in_success: bool = False
+    points_before: int = 0
+    points_after: int = 0
+    points_earned: int = 0
+    auto_renew_enabled: bool = False
+    renew_summary: str = ""
+    error_msg: str = ""
+    # 今日在进入流程前就已处于已签到状态（或验证阶段读到「今日已签到」），
+    # 用于在通知里区分「本次新领取」与「今日已签到」，避免重复计为新收益
+    already_done: bool = False
+    # 该账号本次实际使用的代理出口：代理串 / 直连（附原因）；供汇总报告展示
+    proxy_used: str = ""
+
+    def is_success(self) -> bool:
+        """是否成功"""
+        return self.login_success and self.sign_in_success
+
+
+@dataclass
+class BrowserProfile:
+    """浏览器装配档案（环境族产出，init_selenium 消费）
+
+    字段为空表示该维度不启用（如 proxy 为空即直连），消费方按字段取值装配。
+    """
+    window_size: str              # "宽,高"
+    proxy: str = ""               # 代理出口（空 = 直连）；init_selenium 与 API 客户端按此装配
+
+
+@dataclass
+class RuntimeContext:
+    """运行时上下文（环境族装配，功能族只读消费）"""
+    driver: webdriver.Chrome
+    wait: WebDriverWait
+    config: dict
+
+
+# ------------------------------
+# 环境族（装配一次 · 失败即中断 · 随 ctx 注入）
+# ------------------------------
+
+def init_logger():
+    """环境族 · 日志环境"""
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(levelname)s - %(message)s',
+        handlers=[logging.StreamHandler(sys.stdout)]
+    )
+    config_log = (
+        f"{('=' * 80)}\n"
+        "\n  脚本声明信息\n"
+        f"{('  '+'-' * 40)}\n"
+        '  本项目仅作为学习参考，禁止商业用途、代挂代练或盈利性分发。\n'
+        '  使用本脚本产生的一切后果由使用者自行承担，作者不对账号封禁、数据丢失、积分或资产损失负责。\n'
+        '  脚本不收集、不上传、不存储任何账号、密码与 API Key，配置仅存于本地环境变量。\n'
+        '  请勿用于违反雨云服务条款或所在地法律法规的用途；\n'
+        '  因站点改版、接口变更、人机验证升级导致的失效，作者不承诺维护。\n'
+        '  运行本脚本即视为已阅读并同意上述条款。\n'
+        f"{('  '+'-' * 40)}\n"
+    )
+    logger.info(config_log)
+
+
 class Config:
-    """统一配置管理类"""
+    """环境族 · 配置环境：解析 RAINYUN_CONFIG 环境变量并归一化"""
 
     # 默认配置
     DEFAULT_CONFIG = {
@@ -72,16 +170,6 @@ class Config:
         # 基础配置
         "timeout": 20,
         "max_delay": 5,
-        "similarity_threshold": 0.4,
-
-        # 验证码配置
-        "captcha_retry_limit": 10,  # -1表示无限重试
-        "captcha_retry_timeout": 60 , # 验证码最大退避时长
-
-        # 下载配置
-        "download_max_retries": 3,
-        "download_retry_delay": 2,
-        "download_timeout": 10,
 
         # API配置
         "api_base_url": "https://api.v2.rainyun.com",
@@ -93,51 +181,111 @@ class Config:
         "renew_days": 7,
         "renew_threshold_days": 3,
         "min_points_reserve": 5000,
+        "renew_channel": "api",              # 续费通道：api=开放 API / browser=已登录页面（后者待实现）
 
         # 其他配置
-        "points_to_cny_rate": 2000, # 积分与RMB转换汇率
-        "signin_getpoints_by_api":True, # 签到时是否启动api获取积分余额（需配置），开启后关闭界面识别获取
+        "points_to_cny_rate": 2000,  # 积分与RMB转换汇率
+        "signin_getpoints_by_api": True,  # 签到时是否启动api获取积分余额（需配置），开启后关闭界面识别获取
 
-        # 浏览器模式：true=干净模式（有头+Xvfb，可过 Cap）；false=旧模式（无头+stealth）
-        "clean_browser": True,
+        # 签到流程重试次数（不含首次），仅在「无法确认领取结果」时重试，
+        # 需绑定/实名、网络受限这类确定失败不重试
+        "signin_max_retries": 1,
 
-        # 路径配置（相对于主脚本的路径，仅 clean_browser=false 时生效）
-        "stealth_js_path": "../tools/stealth.min.js"  # 默认在项目 tools 目录
+        # 代理配置（全局默认值；账号可用第 6 位字段覆盖，见 parse_accounts）
+        "proxy_enabled": False,              # 全局代理总开关
+        "proxy_url": "",                     # 固定代理链接，非空时优先、忽略节点池
+        "proxy_pool": [],                    # 节点池静态列表（JSON 数组，元素为代理串）
+        "proxy_pool_api": "",                # "" / http(s)提取接口 / 本地 JSON 数组文件路径（热更新）
+        "proxy_pick_strategy": "exclusive",  # 节点池取用策略：exclusive / cache / random
+        "proxy_pick_max_tries": 5,           # 单次取用最多尝试节点数（防全坏池死循环）
+        # 探针超时必须大于响应上限，否则慢节点会先被超时打断，
+        # 响应上限永远判不到（3~5s 区间失效）
+        "proxy_validate_timeout": 8,         # 代理可用性探针超时
+        "proxy_max_response_time": 5,        # 探针响应上限，超过视为不可用
+        "proxy_retry_per_account": 2,        # 单账号因代理失效换节点重试次数（仅连接类失败）
     }
 
     @staticmethod
-    def is_clean_browser(config: dict) -> bool:
-        """读取 clean_browser 配置，兼容字符串写法"""
-        v = config.get("clean_browser", True)
-        if isinstance(v, bool):
-            return v
-        return str(v).strip().lower() not in ("false", "0", "no", "off")
+    def _as_bool(value) -> bool:
+        """布尔归一化：兼容 true/false、1/0、yes/no、on/off 等写法"""
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() not in ("false", "0", "no", "off")
+
+    @staticmethod
+    def _mask_proxy(proxy) -> str:
+        """代理串脱敏：隐去 user:pass，仅保留协议与 host:port"""
+        text = str(proxy or "").strip()
+        if not text:
+            return "（空）"
+        if "@" not in text:
+            return text
+        scheme, _, rest = text.rpartition("://")
+        host = rest.rpartition("@")[2]
+        return f"{scheme}://***@{host}" if scheme else f"***@{host}"
 
     def __init__(self):
         self.config = self._load_config()
 
     def _load_config(self) -> dict:
-        """从环境变量加载配置"""
+        """从环境变量加载配置（解析 + 归一化）"""
         config_str = os.getenv("RAINYUN_CONFIG", "{}")
         try:
             user_config = json.loads(config_str)
             # 合并用户配置和默认配置
             merged_config = self.DEFAULT_CONFIG.copy()
             merged_config.update(user_config)
+            # 布尔归一化：下游只消费 bool，不再回调 Config 解释字段
+            merged_config["signin_getpoints_by_api"] = self._as_bool(merged_config["signin_getpoints_by_api"])
+            merged_config["proxy_enabled"] = self._as_bool(merged_config["proxy_enabled"])
+
+            # 代理状态行（开关与供给来源一目了然；代理串含账号密码，需脱敏）
+            if merged_config["proxy_enabled"]:
+                fixed_proxy = str(merged_config.get("proxy_url") or "").strip()
+                if fixed_proxy:
+                    proxy_desc = f"固定代理 {self._mask_proxy(fixed_proxy)}"
+                else:
+                    sources = f"静态池 {len(merged_config.get('proxy_pool') or [])} 节点"
+                    pool_api = str(merged_config.get("proxy_pool_api") or "").strip()
+                    if pool_api:
+                        sources += " + " + ("提取接口" if pool_api.lower().startswith(("http://", "https://")) else "本地文件")
+                    proxy_desc = f"节点池轮换（{sources}，策略 {merged_config['proxy_pick_strategy']}）"
+                proxy_detail = (
+                    f"       探针超时: {merged_config['proxy_validate_timeout']}秒"
+                    f" / 响应上限: {merged_config['proxy_max_response_time']}秒\n"
+                    f"       单次最多尝试: {merged_config['proxy_pick_max_tries']} 个节点"
+                    f" / 失效重试: {merged_config['proxy_retry_per_account']} 次\n"
+                )
+                proxy_line = f"       总开关: ✅ {proxy_desc}\n{proxy_detail}"
+            else:
+                proxy_line = (
+                    "       总开关: ⏭️  关闭（以下参数不生效）\n"
+                    f"       探针超时: {merged_config['proxy_validate_timeout']}秒"
+                    f" / 响应上限: {merged_config['proxy_max_response_time']}秒\n"
+                )
+
             config_log = (
                 f"{('=' * 80)}\n"
                 "\n  ✅ 配置加载成功\n"
-                f"  ⚙️  页面超时: {merged_config['timeout']}秒\n"
-                f"  ⚙️  最大延时: {merged_config['max_delay']}分钟\n"
-                f"  ⚙️  积分检测: {'API请求' if merged_config['signin_getpoints_by_api'] == True else '本地识别'}\n"
-                f"  ⚙️  验证码重试: {merged_config['captcha_retry_limit']} {'(无限重试)' if merged_config['captcha_retry_limit'] == -1 else '次'}\n"
-                f"  ⚙️  验证码超时: {merged_config['captcha_retry_timeout']}\n"
-                f"  ⚙️  相似度阈值: {merged_config['similarity_threshold']}\n"
-                f"  ⚙️  续费天数: {merged_config['renew_days']}天\n"
-                f"  ⚙️  续费阈值: 剩余{merged_config['renew_threshold_days']}天时触发\n"
-                f"  ⚙️  保留积分: {merged_config['min_points_reserve']} 分\n"
-                f"  ⚙️  浏览器模式: {'干净模式（有头+Xvfb）' if self.is_clean_browser(merged_config) else '旧模式（无头+stealth）'}\n"
-                f"  ⚙️  反检测脚本路径: {merged_config['stealth_js_path']}\n"
+                "  ⚙️  基础\n"
+                f"       页面超时: {merged_config['timeout']}秒\n"
+                f"       最大延时: {merged_config['max_delay']}分钟\n"
+                "  ⚙️  积分\n"
+                f"       积分检测: {'API请求' if merged_config['signin_getpoints_by_api'] else '本地识别'}\n"
+                f"       积分汇率: {merged_config['points_to_cny_rate']} 积分 = 1 元\n"
+                "  ⚙️  签到\n"
+                f"       签到重试: {merged_config['signin_max_retries']} 次（仅结果不确定时）\n"
+                "  ⚙️  续费\n"
+                f"       续费通道: {merged_config['renew_channel']}\n"
+                f"       续费天数: {merged_config['renew_days']}天\n"
+                f"       续费阈值: 剩余{merged_config['renew_threshold_days']}天时触发\n"
+                f"       保留积分: {merged_config['min_points_reserve']} 分\n"
+                "  ⚙️  代理\n"
+                f"{proxy_line}"
+                "  ⚙️  API\n"
+                f"       接口地址: {merged_config['api_base_url']}\n"
+                f"       请求超时: {merged_config['api_request_timeout']}秒\n"
+                f"       最大重试: {merged_config['api_max_retries']} 次（间隔 {merged_config['api_retry_delay']}秒）\n"
             )
             logger.info(config_log)
 
@@ -147,41 +295,17 @@ class Config:
             logger.warning("⚠️  使用默认配置")
             return self.DEFAULT_CONFIG.copy()
 
-    def get(self, key: str, default=None):
-        """获取配置项"""
-        return self.config.get(key, default)
-
-    def __getitem__(self, key):
-        """支持字典式访问"""
-        return self.config[key]
-
-
-# ------------------------------
-# 账号数据模块
-# ------------------------------
-
-class Account:
-    """账号数据类"""
-
-    def __init__(self, username: str, password: str, auto_renew: bool = False, api_key: str = "", renew_blacklist: set = None):
-        self.username = username
-        self.password = password
-        self.auto_renew = auto_renew
-        self.api_key = api_key
-        self.renew_blacklist = renew_blacklist or set()
-
-    def __repr__(self):
-        return f"Account(username={self.username}, auto_renew={self.auto_renew}, has_api_key={bool(self.api_key)})"
-
 
 def parse_accounts(config: dict) -> List[Account]:
-    """
-    解析账号配置（RAINYUN_CONFIG 的 accounts 字段）
+    """环境族 · 账号环境：解析 RAINYUN_CONFIG 的 accounts 字段
 
     支持格式:
     1. [["账号1", "密码1", "true", "api_key1"], ["账号2", "密码2", "false", "api_key2"]]
     2. [["账号1", "密码1", "true"], ["账号2", "密码2"]]  # 不带API Key
     3. [["账号1", "密码1"], ["账号2", "密码2"]]  # 使用全局配置
+    4. [["账号1", "密码1", "true", "api_key1", "黑名单", "代理"], ...]  # 第6位代理（可选）
+
+    第 6 位代理字段（三态）: ""=跟随全局 / "off"=强制直连 / "http://ip:port"=账号独立代理
 
     Returns:
         账号对象列表
@@ -203,6 +327,7 @@ def parse_accounts(config: dict) -> List[Account]:
             "  说明:\n"
             "    - 第3个参数：是否启用自动续费（true/false）\n"
             "    - 第4个参数：API Key（可选，如果不续费可以不填）\n"
+            "    - 第6个参数：代理（可选，空=跟随全局 / off=强制直连 / 代理串=账号独立代理）\n"
         )
         logger.info(config_log)
         sys.exit(1)
@@ -247,17 +372,27 @@ def parse_accounts(config: dict) -> List[Account]:
                 if blacklist_str:
                     renew_blacklist = set(s.strip() for s in blacklist_str.split("|") if s.strip())
 
-            accounts.append(Account(username, password, auto_renew, api_key, renew_blacklist))
+            # 解析代理字段（可选，默认空 = 跟随全局；"off"=强制直连；其他按代理串解释）
+            proxy = ""
+            if len(item) >= 6:
+                proxy = str(item[5]).strip()
+
+            accounts.append(Account(username, password, auto_renew, api_key, renew_blacklist, proxy))
 
         account_detail = ""  # 存储所有账号的信息块
         # 单循环遍历账号，用多行字符串拼接单个账号信息（和config_log同款写法）
         for idx, acc in enumerate(accounts, 1):
             # 单个账号的信息：多行字符串格式（好看、直观）
+            if acc.proxy:
+                proxy_desc = "🚫 强制直连" if acc.proxy.lower() == "off" else f"✅ {acc.proxy}"
+            else:
+                proxy_desc = "⚪ 跟随全局"
             single_account_log = (
                 f"  账号 {idx}: {acc.username}\n"
                 f"  自动续费状态: {'✅ 开启' if acc.auto_renew else '⏭️  关闭'}\n"
                 f"  API Key: {'✅ 已配置' if acc.api_key else '⚪ 未配置'}\n"
-                f"  续费黑名单: {'✅ ' + ' | '.join(sorted(acc.renew_blacklist)) if acc.renew_blacklist else '⚪ 无'}"
+                f"  续费黑名单: {'✅ ' + ' | '.join(sorted(acc.renew_blacklist)) if acc.renew_blacklist else '⚪ 无'}\n"
+                f"  代理: {proxy_desc}"
             )
 
             # 拼接当前账号信息，每个账号前加分隔线
@@ -270,7 +405,6 @@ def parse_accounts(config: dict) -> List[Account]:
             f"\n  ✅ 成功解析 {len(accounts)} 个账号"
             f"{account_detail}\n"
         )
-        # ===============================================================
 
         # 一次性输出（和config_log的输出方式一致）
         logger.info(account_log)
@@ -285,9 +419,607 @@ def parse_accounts(config: dict) -> List[Account]:
         sys.exit(1)
 
 
+# ===== 环境族 · 代理环境 =====
+
+PROBE_URL = "https://app.rainyun.com"   # 代理可用性探针目标（能真正连上雨云才算可用）
+PROXY_PRECHECK_TIMEOUT = 1.5            # TCP 预筛超时（快速过滤废节点；TCP 通 ≠ 能用，仅初筛）
+PROXY_API_FETCH_TIMEOUT = 10            # 节点提取接口请求超时
+
+
+def normalize_proxy(raw) -> str:
+    """归一化代理串：ip:port → http://ip:port；不支持/非法的返回空串"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "http://" + text
+    # 仅支持 http/https 代理（socks 需要额外依赖，不做隐式支持）
+    if not text.lower().startswith(("http://", "https://")):
+        return ""
+    return text
+
+
+def proxy_requests_dict(proxy: str) -> dict:
+    """构造 requests 的 proxies 参数（保证 API 请求与浏览器同一代理出口）"""
+    if not proxy:
+        return {}
+    return {"http": proxy, "https": proxy}
+
+
+def precheck_proxy(proxy: str, timeout: float = PROXY_PRECHECK_TIMEOUT) -> bool:
+    """TCP 预筛：快速过滤连不上端口的废节点（仅初筛，能建 CONNECT 隧道才算数）"""
+    host, _, port = proxy.split("://", 1)[-1].partition(":")
+    port = port.split("/")[0]
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def validate_proxy(proxy: str, config: dict) -> bool:
+    """HTTPS 探针：经代理访问雨云站点，状态 200 且耗时达标才算真正可用"""
+    timeout = config.get("proxy_validate_timeout", 3)
+    max_time = config.get("proxy_max_response_time", 5)
+    try:
+        start = time.time()
+        resp = requests.get(PROBE_URL, proxies=proxy_requests_dict(proxy), timeout=timeout)
+        elapsed = time.time() - start
+        if resp.status_code == 200 and elapsed <= max_time:
+            return True
+        logger.info(f"   - 探针 {proxy} 状态 {resp.status_code} / 耗时 {elapsed:.1f}s，未达标")
+    except requests.RequestException as e:
+        logger.info(f"   - 探针 {proxy} 失败: {e}")
+    return False
+
+
+class ProxyPoolManager:
+    """环境族 · 代理池环境：节点池供给与取用策略（exclusive / cache / random）
+
+    供给：静态列表 + 本地文件（每次取用重读，改文件即热更新）合并去重；
+          池不足时按 proxy_pool_api（提取接口）动态补给，新节点预筛 + 探针通过后入池。
+    取用：信任节点（静态/文件）不做预校验，仅 TCP 预筛；坏节点靠「死亡标记」淘汰。
+          exclusive = 一个 IP 本轮只用一次；cache = 全局绑定第一个可用节点；
+          random = 每次取用都随机换新。
+    兜底：取不到节点一律返回空串（直连），不阻断签到。
+    """
+
+    _STRATEGIES = ("exclusive", "cache", "random")
+
+    def __init__(self, config: dict):
+        self.config = config
+        self.strategy = str(config.get("proxy_pick_strategy", "exclusive")).strip().lower()
+        if self.strategy not in self._STRATEGIES:
+            logger.warning(f"⚠️  未知取用策略 {config.get('proxy_pick_strategy')}，回退 exclusive")
+            self.strategy = "exclusive"
+        self.dead = set()        # 本轮死亡节点（预筛/探针/使用失败）
+        self.used = set()        # exclusive：本轮已消费的节点
+        self.cached = ""         # cache：本次运行全局绑定的节点
+        self.supplied = []       # API 补给入池的节点
+        self._file_warned = False
+
+        if not config.get("proxy_enabled"):
+            logger.info("🌐 代理环境: 未启用（全部直连）")
+            return
+        fixed = normalize_proxy(config.get("proxy_url"))
+        if fixed:
+            logger.info(f"🌐 代理环境: 固定代理 {fixed}")
+        else:
+            local = self._local_pool()
+            api_desc = " + 提取接口" if self._api_url() else ""
+            logger.info(
+                f"🌐 代理环境: 节点池轮换（本地 {len(local)} 节点{api_desc}，策略 {self.strategy}）"
+            )
+
+    # ---- 池内容 ----
+
+    def _api_url(self) -> str:
+        """提取接口地址；本地文件路径返回空串"""
+        raw = str(self.config.get("proxy_pool_api") or "").strip()
+        return raw if raw.lower().startswith(("http://", "https://")) else ""
+
+    def _file_pool(self) -> list:
+        """读取本地节点文件（JSON 数组，与 proxy_pool 同构）；每次调用重读以支持热更新"""
+        path = str(self.config.get("proxy_pool_api") or "").strip()
+        if not path or path.lower().startswith(("http://", "https://")):
+            return []
+        if not os.path.exists(path):
+            if not self._file_warned:
+                logger.warning(f"⚠️  代理节点文件不存在: {path}")
+                self._file_warned = True
+            return []
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                nodes = [normalize_proxy(x) for x in data]
+                return [n for n in nodes if n]
+            logger.warning("⚠️  代理节点文件格式错误：应为 JSON 数组（与 proxy_pool 同构）")
+        except (json.JSONDecodeError, OSError, ValueError) as e:
+            logger.warning(f"⚠️  读取代理节点文件失败: {e}")
+        return []
+
+    def _local_pool(self) -> list:
+        """静态列表 + 文件内容合并去重（文件在后；取用顺序由策略决定，与排列无关）"""
+        pool, seen = [], set()
+        for raw in list(self.config.get("proxy_pool") or []) + self._file_pool():
+            node = normalize_proxy(raw)
+            if node and node not in seen:
+                seen.add(node)
+                pool.append(node)
+        return pool
+
+    def _candidate_pool(self) -> list:
+        """全部候选节点：本地池 + 已补给节点，剔除死亡与（互斥下）已用节点"""
+        exclude = set(self.dead)
+        if self.strategy == "exclusive":
+            exclude |= self.used
+        seen, pool = set(), []
+        for node in self._local_pool() + self.supplied:
+            if node in exclude or node in seen:
+                continue
+            seen.add(node)
+            pool.append(node)
+        return pool
+
+    # ---- 动态补给 ----
+
+    def _parse_api_candidates(self, text: str) -> list:
+        """兼容常见提取接口返回格式：纯文本行 / JSON 数组 / {"proxy"} / {"ip","port"} 等"""
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            data = None
+
+        if isinstance(data, list):
+            items = data
+        elif isinstance(data, dict):
+            # 常见包裹层：data / result / list
+            items = data
+            for key in ("data", "result", "list"):
+                if isinstance(data.get(key), list):
+                    items = data[key]
+                    break
+            else:
+                items = [data]
+        else:
+            items = text.splitlines()
+
+        candidates = []
+        for item in items:
+            if isinstance(item, dict):
+                if item.get("ip") and item.get("port"):
+                    candidates.append(f"{item['ip']}:{item['port']}")
+                else:
+                    for key in ("proxy", "ip_port", "line"):
+                        if item.get(key):
+                            candidates.append(str(item[key]))
+                            break
+            elif item:
+                candidates.append(str(item))
+        return [n for n in (normalize_proxy(c) for c in candidates) if n]
+
+    def _supply_from_api(self) -> int:
+        """从提取接口拉取新节点：TCP 预筛 → HTTPS 探针，通过后入池。返回新增数量"""
+        api_url = self._api_url()
+        if not api_url:
+            return 0
+        logger.info("   - 节点池不足，尝试从提取接口补给...")
+        try:
+            resp = requests.get(api_url, timeout=PROXY_API_FETCH_TIMEOUT)
+            candidates = self._parse_api_candidates(resp.text)
+        except requests.RequestException as e:
+            logger.warning(f"⚠️  提取接口请求失败: {e}")
+            return 0
+
+        known = set(self._local_pool()) | set(self.supplied) | self.dead
+        fresh = [c for c in candidates if c not in known]
+        if not fresh:
+            logger.info("   - 提取接口未返回新节点")
+            return 0
+
+        # TCP 预筛并发过滤，再对存活者做 HTTPS 探针
+        with ThreadPoolExecutor(max_workers=min(8, len(fresh))) as executor:
+            alive = [node for node, ok in zip(fresh, executor.map(precheck_proxy, fresh)) if ok]
+        added = 0
+        for node in alive:
+            if validate_proxy(node, self.config):
+                self.supplied.append(node)
+                added += 1
+        logger.info(f"   - 补给完成: 候选 {len(fresh)} → 预筛存活 {len(alive)} → 入池 {added}")
+        return added
+
+    # ---- 取用与淘汰 ----
+
+    def _pick_from_pool(self) -> str:
+        """按策略取一个节点：随机尝试候选并做 TCP 预筛，失败标记死亡，达上限放弃"""
+        max_tries = max(1, int(self.config.get("proxy_pick_max_tries", 5)))
+        candidates = self._candidate_pool()
+        random.shuffle(candidates)
+        for node in candidates[:max_tries]:
+            if precheck_proxy(node):
+                return node
+            logger.info(f"   - 预筛失败，标记死亡: {node}")
+            self.dead.add(node)
+        return ""
+
+    def acquire(self, account: Account) -> Tuple[str, str]:
+        """解析账号应使用的代理出口。返回 (代理串或''，来源说明)；'' 表示直连
+
+        优先级：账号独立代理串 > 账号 off > 全局开关 > 全局固定链接 > 节点池策略 > 直连兜底
+        """
+        # 1. 账号级三态（优先级最高）
+        field = str(account.proxy or "").strip()
+        if field.lower() == "off":
+            logger.info("   - 代理: 账号配置为 off，强制直连")
+            return "", "账号配置直连"
+        node = normalize_proxy(field)
+        if node:
+            if validate_proxy(node, self.config):
+                logger.info(f"🌐 使用账号独立代理: {node}")
+                return node, "账号独立代理"
+            logger.warning(f"⚠️  账号独立代理探针未通过，直连兜底: {node}")
+            return "", "账号独立代理不可用，直连兜底"
+        if field:
+            logger.warning(f"⚠️  账号代理字段非法（仅支持 http/https 代理串），按跟随全局处理: {field}")
+
+        # 2. 全局开关与固定代理
+        if not self.config.get("proxy_enabled"):
+            return "", "全局代理未启用"
+        fixed = normalize_proxy(self.config.get("proxy_url"))
+        if fixed:
+            if validate_proxy(fixed, self.config):
+                logger.info(f"🌐 使用全局固定代理: {fixed}")
+                return fixed, "全局固定代理"
+            logger.warning(f"⚠️  全局固定代理探针未通过，直连兜底: {fixed}")
+            return "", "全局固定代理不可用，直连兜底"
+
+        # 3. 节点池轮换（cache 命中直接复用，死亡时已在 mark_dead 中解除绑定）
+        if self.strategy == "cache" and self.cached:
+            logger.info(f"🌐 节点池缓存命中: {self.cached}")
+            return self.cached, "节点池(缓存)"
+
+        proxy = self._pick_from_pool()
+        if not proxy:
+            # 池取尽 → 提取接口补给一轮再试；仍无 → 直连兜底
+            if self._supply_from_api():
+                proxy = self._pick_from_pool()
+        if not proxy:
+            logger.warning("⚠️  节点池耗尽且无法补给，直连兜底")
+            return "", "节点池耗尽，直连兜底"
+
+        if self.strategy == "exclusive":
+            self.used.add(proxy)
+        elif self.strategy == "cache":
+            self.cached = proxy
+        logger.info(f"🌐 节点池取用({self.strategy}): {proxy}")
+        return proxy, f"节点池({self.strategy})"
+
+    def mark_dead(self, proxy: str):
+        """标记节点死亡；缓存绑定的节点死亡时一并解除绑定"""
+        if not proxy:
+            return
+        self.dead.add(proxy)
+        if self.cached == proxy:
+            self.cached = ""
+
+    def fail_and_rotate(self, proxy: str) -> bool:
+        """账号失败后的换节点裁定：重探针不通才认定节点死亡（区分代理问题与业务失败）
+
+        Returns:
+            True = 节点已死亡并标记，需要换节点重试；False = 节点仍可用，失败与代理无关
+        """
+        if not proxy:
+            return False
+        if validate_proxy(proxy, self.config):
+            logger.info(f"   - 节点 {proxy} 探针仍通，本次失败与代理无关")
+            return False
+        logger.warning(f"⚠️  代理节点已失效: {proxy}，标记死亡")
+        self.mark_dead(proxy)
+        return True
+
+
+def select_browser_profile(proxy: str = "") -> BrowserProfile:
+    """环境族 · 浏览器档案装配：有头 + Xvfb、Chrome 原生 UA
+
+    Cap 的 instrumentation 会检测 Selenium/CDP/stealth 篡改，因此不做任何指纹伪装。
+    参数只有代理出口：其余装配项为固定值，不再由配置驱动。
+    """
+    logger.info("   - 浏览器档案: 有头 + Xvfb，不做指纹伪装")
+    return BrowserProfile(
+        # 常见 Xvfb 屏幕内的尺寸，避免触发 Cap 的 window_exceeds_screen
+        window_size="1280,900",
+        proxy=proxy,
+    )
+
+
+def _ensure_display():
+    """环境族 · 显示环境：确保虚拟显示可用（有头渲染依赖 Xvfb）
+
+    Cap 的 instrumentation 需要真实窗口与不被节流的定时器，
+    渲染到虚拟屏可显著提升其执行速度；无显示时 Chrome 无法启动。
+    """
+    if os.environ.get("DISPLAY"):
+        logger.info(f"   - 复用已有显示: {os.environ.get('DISPLAY')}")
+        return
+
+    try:
+        xvfb_proc = subprocess.Popen(
+            ["Xvfb", ":99", "-screen", "0", "1920x1080x24"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        # 注册退出时回收，避免 Xvfb 进程残留到容器重启
+        atexit.register(lambda: xvfb_proc.terminate() if xvfb_proc.poll() is None else None)
+        os.environ["DISPLAY"] = ":99"
+        time.sleep(1.5)
+        logger.info("   - 已启动 Xvfb 虚拟显示 (:99)")
+    except FileNotFoundError:
+        logger.warning("   - 未找到 Xvfb，Chrome 可能无法启动（需安装 xvfb）")
+
+
+def init_selenium(profile: BrowserProfile):
+    """环境族 · 浏览器环境：按档案装配 Selenium 驱动（青龙面板专用）
+
+    本函数只按 BrowserProfile 字段取值装配，不判断运行模式。
+    """
+    logger.info("🔧 开始初始化 Selenium WebDriver")
+
+    # 有头渲染依赖虚拟显示，先确保 Xvfb 就绪
+    _ensure_display()
+
+    ops = Options()
+    # 青龙面板必需配置
+    ops.add_argument("--no-sandbox")
+    ops.add_argument("--disable-dev-shm-usage")
+
+    # 基础反自动化标记清理
+    ops.add_argument("--disable-blink-features=AutomationControlled")
+    ops.add_experimental_option("excludeSwitches", ["enable-automation"])
+
+    if not os.environ.get("DISPLAY"):
+        logger.warning("   - 需要 DISPLAY/Xvfb，Chrome 可能无法启动")
+
+    ops.add_argument(f"--window-size={profile.window_size}")
+    logger.info(f"   - 已配置窗口尺寸: {profile.window_size.replace(',', 'x')}")
+
+    # 代理出口（档案数据决定；浏览器与 API 请求共用同一出口）
+    if profile.proxy:
+        ops.add_argument(f"--proxy-server={profile.proxy}")
+        logger.info(f"   - 已配置代理: {profile.proxy}")
+
+    logger.info("   - 不做 UA 伪装（保持 Chrome 原生 UA）")
+
+    # 禁用后台节流：Cap 人机验证的 instrumentation 脚本跑在隐藏 iframe 中，
+    # 隐藏页面/iframe 的定时器默认被节流到 1 秒一次，导致脚本 20 秒内无法应答（instr_timeout）
+    ops.add_argument("--disable-background-timer-throttling")
+    ops.add_argument("--disable-backgrounding-occluded-windows")
+    ops.add_argument("--disable-renderer-backgrounding")
+    logger.info("   - 已禁用后台定时器节流（保障人机验证脚本运行）")
+
+    # 青龙面板固定路径
+    driver_path = "/usr/bin/chromedriver"
+    if not os.path.exists(driver_path):
+        logger.error(f"❌ 未找到 chromedriver: {driver_path}")
+        logger.error("请在青龙终端执行：apt update && apt install -y chromium chromium-driver xvfb")
+        logger.error("注意：chromium 与 chromium-driver 版本必须一致，可用 --version 核对")
+        raise FileNotFoundError(f"chromedriver not found at {driver_path}")
+
+    logger.info(f"   - ChromeDriver 路径: {driver_path}")
+
+    try:
+        service = Service(executable_path=driver_path)
+        driver = webdriver.Chrome(service=service, options=ops)
+        driver.delete_all_cookies()
+        logger.info("✅ Selenium WebDriver 初始化成功")
+        return driver
+    except Exception as e:
+        logger.error(f"❌ Selenium 初始化失败: {e}")
+        raise
+
+
+def clean_cdc_markers(driver):
+    """环境族 · 反自动化标记清理：删除 ChromeDriver 注入的 cdc_ / $cdc_ 全局变量
+
+    不注入 stealth/指纹脚本（Cap 会把这类篡改判定为自动化），
+    因此本函数只做清理，不做任何伪装。
+    """
+    cleanup_js = """
+    (function () {
+      function clean() {
+        try {
+          Object.keys(window).forEach(function (k) {
+            if (k.indexOf('cdc_') === 0 || k.indexOf('$cdc_') === 0) {
+              try { delete window[k]; } catch (e) {}
+            }
+          });
+        } catch (e) {}
+        try {
+          Object.keys(document).forEach(function (k) {
+            if (k.indexOf('cdc_') === 0 || k.indexOf('$cdc_') === 0) {
+              try { delete document[k]; } catch (e) {}
+            }
+          });
+        } catch (e) {}
+      }
+      clean();
+      setTimeout(clean, 0);
+      setTimeout(clean, 100);
+      setInterval(clean, 500);
+      document.addEventListener('DOMContentLoaded', clean);
+    })();
+    """
+    driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": cleanup_js})
+
+    # 注册只对之后新建的文档生效，当前初始页仍是未清理状态，需手动执行一次；
+    # 否则探测读到的是 ChromeDriver 的原始注入量，日志会自相矛盾
+    try:
+        driver.execute_script(cleanup_js)
+    except Exception:
+        pass
+
+    # 探测当前页面实际的 cdc_ 残留数量，用于判断清理是否真的生效
+    try:
+        cdc_left = driver.execute_script(
+            "return Object.keys(window).concat(Object.keys(document))"
+            ".filter(function(k){return k.indexOf('cdc_')===0||k.indexOf('$cdc_')===0;}).length;"
+        )
+    except Exception as e:
+        logger.warning(f"⚠️  cdc_ 残留探测失败: {e}")
+        return
+
+    if cdc_left == 0:
+        logger.info("✅ 已清理 cdc_ 标记（未注入任何指纹伪装脚本），当前残留 0 个")
+    else:
+        logger.warning(f"⚠️  cdc_ 清理后仍有 {cdc_left} 个残留（可能为不可配置属性，删除无效）")
+
+
+def build_runtime_context(config: dict, driver: webdriver.Chrome) -> RuntimeContext:
+    """环境族 · 运行上下文装配：显式等待 + RuntimeContext"""
+    return RuntimeContext(
+        driver=driver,
+        wait=WebDriverWait(driver, config["timeout"]),
+        config=config,
+    )
+
+
 # ------------------------------
-# API客户端模块
+# 功能族（可反复调用 · 不含流程顺序知识）
 # ------------------------------
+
+# ===== 功能族 · Cap 人机验证 =====
+
+def solve_cap_captcha(ctx: RuntimeContext) -> bool:
+    """处理新版 Cap PoW 人机验证（shadow DOM 组件）
+
+    要点（参考同类项目实践）：
+    1. 可点击的是 shadowRoot 内的 .captcha-trigger（role=button），
+       外层 .captcha 只是容器；且就绪前带 disabled，需等其解除再点。
+    2. 不依赖组件内部实现判断成功，改为由调用方观察业务状态
+       （登录流程看 URL 跳转，签到流程由 wait_sign_in_result 负责），
+       此处只负责把验证触发出去。
+    """
+    try:
+        logger.info("   等待 Cap 人机验证组件加载...")
+        ctx.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "cap-widget")))
+        logger.info("   检测到 Cap 人机验证组件，准备点击触发")
+
+        # 提升 solver worker 数；但不宜占满全部核心，需给 instrumentation 脚本留出 CPU
+        worker_info = ctx.driver.execute_script(
+            "const w=document.querySelector('cap-widget');"
+            "if(w) w.setAttribute('data-cap-worker-count','2');"
+            "return {cores:(navigator.hardwareConcurrency||0)};"
+        ) or {}
+        logger.info(
+            f"   求解器配置: CPU核心={worker_info.get('cores')}, "
+            f"worker数={min(worker_info.get('cores') or 8, 2)}"
+        )
+
+        def click_trigger(driver):
+            """点击 .captcha-trigger；未就绪返回 disabled"""
+            return driver.execute_script(
+                "const w=document.querySelector('cap-widget');"
+                "if(!w||!w.shadowRoot) return 'no-widget';"
+                "const t=w.shadowRoot.querySelector('.captcha-trigger');"
+                "if(!t) return 'no-trigger';"
+                "if(t.hasAttribute('disabled')) return 'disabled';"
+                "t.click();"
+                "return 'clicked';"
+            )
+
+        # 轮询等待触发按钮就绪（最多 10 秒），就绪后点击
+        clicked = False
+        last_state = None
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            last_state = click_trigger(ctx.driver)
+            if last_state == "clicked":
+                clicked = True
+                break
+            if last_state == "no-widget":
+                logger.warning("   验证组件已消失，跳过点击")
+                return True
+            time.sleep(0.4)
+
+        if not clicked:
+            logger.error(f"   无法点击验证按钮（状态: {last_state}）")
+            return False
+
+        logger.info("   已点击验证按钮，等待求解完成...")
+
+        # 等组件进入完成态；gone 只代表组件已销毁，不能作为成功依据
+        def _cap_finished(driver):
+            # data-state 设在 .captcha 容器上，取值仅有 verifying / done / error
+            return driver.execute_script(
+                "const w=document.querySelector('cap-widget');"
+                "if(!w) return 'gone';"
+                "if(!w.shadowRoot) return 'pending';"
+                "const c=w.shadowRoot.querySelector('.captcha');"
+                "if(!c) return 'gone';"
+                "const st=c.getAttribute('data-state');"
+                "if(st==='done') return 'done';"
+                "if(st==='error') return 'error';"
+                "return 'pending';"
+            )
+
+        def _wait_finished(driver):
+            st = _cap_finished(driver)
+            return st if st in ("done", "error", "gone") else False
+
+        try:
+            state = WebDriverWait(ctx.driver, 60).until(_wait_finished)
+            if state == "error":
+                logger.error("   人机验证组件返回 error 状态")
+                return False
+            if state == "gone":
+                # 组件销毁可能是成功也可能是失败，交由 token 与业务状态判定
+                logger.warning("   人机验证组件已销毁，无法从组件状态判断结果")
+            else:
+                logger.info("   ✓ 人机验证组件已完成")
+        except TimeoutException:
+            logger.warning("   人机验证组件未报告完成，交由业务状态判定")
+
+        return True
+    except Exception as e:
+        logger.error(f"   人机验证异常: {e}")
+        return False
+
+
+def _log_cap_events(driver) -> None:
+    """输出 Cap 组件状态与事件，区分「PoW 已完成但兑换被拒」与「PoW 未完成」
+
+    事件来自 _inject_reward_hook 注入的采集器（window.__capEvents），
+    只记录 data-state 迁移、token 长度与组件挂载/销毁，不记录 token 内容。
+    读不到事件时明确标注，而不是静默跳过。
+    """
+    try:
+        info = driver.execute_script(
+            "const out={state:null,token:null,events:null};"
+            "const w=document.querySelector('cap-widget');"
+            "if(w&&w.shadowRoot){"
+            "const c=w.shadowRoot.querySelector('.captcha');"
+            "if(c) out.state=c.getAttribute('data-state');"
+            "const i=w.shadowRoot.querySelector('input[name=\"cap-token\"]');"
+            "if(i) out.token=i.value?('长度'+i.value.length):'空';}"
+            "try{out.events=(window.__capEvents||[]).slice(-6);}catch(e){}"
+            "return out;"
+        ) or {}
+    except Exception as e:
+        logger.warning(f"   Cap 状态读取失败: {e}")
+        return
+
+    logger.error(
+        f"   Cap 状态: data-state={info.get('state') or '无组件'}, "
+        f"token={info.get('token') or '未找到'}"
+    )
+    events = info.get("events")
+    if events:
+        logger.error(f"   Cap 事件: {json.dumps(events, ensure_ascii=False)}")
+    else:
+        logger.error("   Cap 事件: 未捕获")
+
+
+# ===== 功能族 · 雨云开放 API =====
 
 class RainyunAPIError(Exception):
     """雨云 API 异常"""
@@ -297,16 +1029,17 @@ class RainyunAPIError(Exception):
 class RainyunAPI:
     """雨云 API 客户端"""
 
-    def __init__(self, api_key: str, config: dict):
+    def __init__(self, api_key: str, config: dict, proxy: str = ""):
         if not api_key:
             raise ValueError("API Key 不能为空")
 
         self.api_key = api_key
-        self.config = config
         self.base_url = config.get("api_base_url", "https://api.v2.rainyun.com")
         self.timeout = config.get("api_request_timeout", 10)
         self.max_retries = config.get("api_max_retries", 3)
         self.retry_delay = config.get("api_retry_delay", 2)
+        # 与浏览器共用同一代理出口，保证 API 请求和页面操作 IP 一致
+        self.proxies = proxy_requests_dict(proxy)
 
         self.headers = {
             "x-api-key": api_key,
@@ -314,7 +1047,10 @@ class RainyunAPI:
             "User-Agent": "Rainyun-QingLong-Script/2.0"
         }
 
-        logger.info("🔑 API 客户端初始化成功")
+        if proxy:
+            logger.info(f"🔑 API 客户端初始化成功（经代理 {proxy}）")
+        else:
+            logger.info("🔑 API 客户端初始化成功")
 
     def _request(self, method: str, endpoint: str, data: dict = None) -> dict:
         """发送 API 请求（带重试机制）"""
@@ -326,9 +1062,9 @@ class RainyunAPI:
         for attempt in range(1, self.max_retries + 1):
             try:
                 if method.upper() == "GET":
-                    response = requests.get(url, headers=self.headers, timeout=self.timeout)
+                    response = requests.get(url, headers=self.headers, timeout=self.timeout, proxies=self.proxies)
                 else:
-                    response = requests.post(url, headers=self.headers, json=data, timeout=self.timeout)
+                    response = requests.post(url, headers=self.headers, json=data, timeout=self.timeout, proxies=self.proxies)
 
                 # 解析 JSON
                 try:
@@ -388,16 +1124,13 @@ class RainyunAPI:
         return self._request("POST", "/product/point_renew", data)
 
 
-# ------------------------------
-# 服务器管理模块
-# ------------------------------
+# ===== 功能族 · 续费业务 =====
 
 class ServerManager:
-    """服务器自动续费管理"""
+    """服务器自动续费管理（阈值 / 黑名单 / 积分校验）"""
 
     def __init__(self, api: RainyunAPI, config: dict, renew_blacklist: set = None):
         self.api = api
-        self.config = config
         self.renew_days = config.get("renew_days", 7)
         self.threshold_days = config.get("renew_threshold_days", 3)
         self.min_reserve = config.get("min_points_reserve", 5000)
@@ -418,7 +1151,7 @@ class ServerManager:
             "skipped": 0,
             "failed": 0,
             "details": [],
-            "msg":"",
+            "msg": "",
         }
 
         try:
@@ -442,33 +1175,15 @@ class ServerManager:
                 detail = self._process_server(server_id, current_points)
                 result["details"].append(detail)
 
-                server_id = detail["server_id"]
-                action = detail["action"]
-                reason = detail["reason"]
-                days_left = detail.get("days_left", 0)
-                exp_date = detail.get("exp_date", "")
-
-                if action == "renewed":
+                if detail["action"] == "renewed":
                     result["renewed"] += 1
                     current_points = detail["points_after"]
-                elif action == "skipped":
+                elif detail["action"] == "skipped":
                     result["skipped"] += 1
-                elif action == "failed":
+                else:
                     result["failed"] += 1
 
-                lines = [f"服务器 {server_id}: {reason}"]
-                if action == "renewed":
-                    lines.append(f"到期时间: {exp_date}")
-                    lines.append(f"消耗积分: {detail['points_cost']}，剩余: {detail['points_after']}")
-                elif action == "failed":
-                    if exp_date:
-                        lines.append(f"到期时间: {exp_date}")
-                    if days_left > 0:
-                        lines.append(f"剩余天数: {days_left} 天")
-                else:
-                    if exp_date:
-                        lines.append(f"到期时间: {exp_date}")
-                msg_blocks.append("\n".join(lines))
+                msg_blocks.append("\n".join(self._format_detail_lines(detail)))
 
             result["msg"] = "\n".join(msg_blocks)
             return result
@@ -567,7 +1282,7 @@ class ServerManager:
                 return detail
 
             # 执行续费
-            logger.info(f"   🔄 开始续费...")
+            logger.info("   🔄 开始续费...")
             self.api.renew_server(server_id, self.renew_days)
 
             detail["action"] = "renewed"
@@ -575,7 +1290,7 @@ class ServerManager:
             detail["points_after"] = available_points - renew_cost
             detail["reason"] = f"成功续费 {self.renew_days} 天"
 
-            logger.info(f"   ✅ 续费成功！")
+            logger.info("   ✅ 续费成功！")
             logger.info(f"   消耗积分: {renew_cost}")
             logger.info(f"   剩余积分: {detail['points_after']}")
             return detail
@@ -589,9 +1304,27 @@ class ServerManager:
             detail["action"] = "failed"
             detail["reason"] = f"未知错误: {str(e)}"
             logger.error(f"   ❌ 处理服务器 {server_id} 时发生异常: {e}")
-            import traceback
             logger.error(traceback.format_exc())
             return detail
+
+    @staticmethod
+    def _format_detail_lines(detail: Dict) -> List[str]:
+        """单个服务器结果的文本行（check_and_renew 摘要与 generate_report 共用）"""
+        exp_date = detail.get("exp_date", "")
+        days_left = detail.get("days_left", 0)
+
+        lines = [f"服务器 {detail['server_id']}: {detail['reason']}"]
+        if detail["action"] == "renewed":
+            lines.append(f"到期时间: {exp_date}")
+            lines.append(f"消耗积分: {detail['points_cost']}，剩余: {detail['points_after']}")
+        elif detail["action"] == "failed":
+            if exp_date:
+                lines.append(f"到期时间: {exp_date}")
+            if days_left > 0:
+                lines.append(f"剩余天数: {days_left} 天")
+        elif exp_date:
+            lines.append(f"到期时间: {exp_date}")
+        return lines
 
     def generate_report(self, result: Dict) -> str:
         """生成续费报告"""
@@ -609,676 +1342,44 @@ class ServerManager:
             return "\n".join(lines)
 
         for detail in result["details"]:
-            server_id = detail["server_id"]
-            action = detail["action"]
-            reason = detail["reason"]
-            days_left = detail.get("days_left", 0)
-            exp_date = detail.get("exp_date", "")
-
-            if action == "renewed":
-                lines.append(f"🟢 服务器 {server_id}: {reason}")
-                lines.append(f"   到期时间: {exp_date}")
-                lines.append(f"   消耗积分: {detail['points_cost']}，剩余: {detail['points_after']}")
-            elif action == "failed":
-                lines.append(f"🔴 服务器 {server_id}: {reason}")
-                if exp_date:
-                    lines.append(f"   到期时间: {exp_date}")
-                if days_left > 0:
-                    lines.append(f"   剩余天数: {days_left} 天")
-            else:
-                lines.append(f"⚪ 服务器 {server_id}: {reason}")
-                if exp_date:
-                    lines.append(f"   到期时间: {exp_date}")
+            icon = {"renewed": "🟢", "failed": "🔴"}.get(detail["action"], "⚪")
+            body = self._format_detail_lines(detail)
+            lines.append(f"{icon} {body[0]}")
+            for extra in body[1:]:
+                lines.append(f"   {extra}")
 
         return "\n".join(lines)
 
 
-# ------------------------------
-# 验证码处理模块
-# ------------------------------
-
-class CaptchaRetryableError(Exception):
-    """可重试的验证码错误"""
-    pass
-
-
-def process_captcha(ctx, config: dict) -> bool:
-    """处理验证码（循环模式）"""
-    retry_limit = config["captcha_retry_limit"]
-    retry_timeout = config["captcha_retry_timeout"]
-    is_unlimited = (retry_limit == -1)
-
-    if is_unlimited:
-        logger.info("⚠️  验证码无限重试模式已启用")
-
-    retry_count = 0
-
-    while True:
-        # 检查重试次数
-        if not is_unlimited and retry_count >= retry_limit:
-            logger.error(f"❌ 验证码重试 {retry_limit} 次仍失败，放弃")
-            return False
-
-        retry_count += 1
-
-        if is_unlimited:
-            logger.info(f"🔄 验证码处理第 {retry_count} 次尝试（无限重试模式）")
-        else:
-            logger.info(f"🔄 验证码处理第 {retry_count}/{retry_limit} 次尝试")
-
-        try:
-            # 下载验证码图片
-            logger.info("📥 开始下载验证码图片...")
-            if not download_captcha_img(ctx, config):
-                raise CaptchaRetryableError("验证码图片下载失败")
-            logger.info("✅ 验证码图片下载成功")
-
-            # 校验验证码有效性
-            logger.info("🔍 校验验证码碎片有效性...")
-            if not check_captcha(ctx):
-                raise CaptchaRetryableError("验证码碎片无效")
-            logger.info("✅ 验证码碎片有效")
-
-            # 识别验证码
-            logger.info("🤖 开始识别验证码...")
-            captcha = cv2.imread(ctx.temp_path("captcha.jpg"))
-            if captcha is None:
-                raise CaptchaRetryableError("验证码背景图读取失败")
-
-            with open(ctx.temp_path("captcha.jpg"), "rb") as f:
-                bboxes = ctx.det.detection(f.read())
-
-            if not bboxes:
-                raise CaptchaRetryableError("未检测到验证码图案")
-
-            logger.info(f"   检测到 {len(bboxes)} 个图案区域")
-
-            # 匹配碎片与背景图
-            result = {}
-            for i, (x1, y1, x2, y2) in enumerate(bboxes):
-                cv2.imwrite(ctx.temp_path(f"spec_{i+1}.jpg"), captcha[y1:y2, x1:x2])
-
-                for j in range(3):
-                    sim, matched = compute_similarity(
-                        ctx.temp_path(f"sprite_{j+1}.jpg"),
-                        ctx.temp_path(f"spec_{i+1}.jpg")
-                    )
-                    key_sim = f"sprite_{j+1}.similarity"
-                    key_pos = f"sprite_{j+1}.position"
-
-                    if sim > float(result.get(key_sim, 0)):
-                        result[key_sim] = sim
-                        result[key_pos] = f"{int((x1+x2)/2)},{int((y1+y2)/2)}"
-
-            # 校验答案
-            if not check_answer(result, config["similarity_threshold"]):
-                # 输出匹配率信息
-                for i in range(3):
-                    sim = result.get(f"sprite_{i+1}.similarity", 0)
-                    pos = result.get(f"sprite_{i+1}.position", "N/A")
-                    logger.warning(f"   图案 {i+1}: 位置={pos}, 匹配率={sim:.4f}")
-                raise CaptchaRetryableError("验证码答案无效")
-
-            logger.info("✅ 验证码识别成功")
-
-            # 点击验证码
-            click_captcha(ctx, result, captcha)
-
-            # 提交验证码
-            logger.info("📤 提交验证码")
-            confirm = ctx.wait.until(
-                EC.element_to_be_clickable((By.XPATH, "//div[@id='tcStatus']/div[2]/div[2]/div/div"))
-            )
-            confirm.click()
-            logger.info("⏳ 等待验证结果...")
-            time.sleep(5)
-
-            # 校验结果
-            result_el = ctx.wait.until(
-                EC.visibility_of_element_located((By.ID, "tcOperation"))
-            )
-            if "show-success" in result_el.get_attribute("class"):
-                logger.info("✅ 验证码验证通过")
-                return True
-            else:
-                logger.error("❌ 验证码验证失败")
-                raise CaptchaRetryableError("验证码验证失败")
-
-        except (TimeoutException, ValueError, CaptchaRetryableError) as e:
-            logger.error(f"❌ 验证码处理失败: {e}")
-
-            # 刷新验证码
-            logger.info("🔄 刷新验证码中，稍后重试...")
-            if not refresh_captcha(ctx):
-                return False
-
-            # 指数退避
-            delay = min(3 * (2 ** (retry_count - 1)), retry_timeout)
-            logger.info(f"⏳ 等待 {delay} 秒后重试...")
-            time.sleep(delay)
-
-
-def download_captcha_img(ctx, config: dict) -> bool:
-    """下载验证码图片"""
-    try:
-        # 清空旧文件
-        clear_temp_dir(ctx.temp_dir)
-
-        # 下载背景图
-        slide_bg = ctx.wait.until(
-            EC.visibility_of_element_located((By.ID, "slideBg"))
-        )
-        img1_style = slide_bg.get_attribute("style")
-        img1_url = get_url_from_style(img1_style)
-
-        logger.info(f"   验证码背景图URL: {img1_url}")
-        if not download_image(img1_url, ctx.temp_path("captcha.jpg"), config):
-            logger.error("   背景图下载失败")
-            return False
-        logger.info("   ✓ 背景图下载成功")
-
-        # 下载碎片图
-        sprite = ctx.wait.until(
-            EC.visibility_of_element_located((By.XPATH, "//div[@id='instruction']//img"))
-        )
-        img2_url = sprite.get_attribute("src")
-
-        logger.info(f"   验证码碎片图URL: {img2_url}")
-        if not download_image(img2_url, ctx.temp_path("sprite.jpg"), config):
-            logger.error("   碎片图下载失败")
-            return False
-        logger.info("   ✓ 碎片图下载成功")
-
-        return True
-
-    except TimeoutException:
-        logger.error("❌ 验证码图片加载超时")
-        return False
-    except Exception as e:
-        logger.error(f"❌ 验证码图片下载失败: {e}")
-        return False
-
-
-def download_image(url: str, output_path: str, config: dict) -> bool:
-    """下载图片（带重试）"""
-    max_retries = config.get("download_max_retries", 3)
-    retry_delay = config.get("download_retry_delay", 2)
-    timeout = config.get("download_timeout", 10)
-
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-
-    headers = {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
-        "Referer": "https://app.rainyun.com/"
-    }
-
-    for attempt in range(1, max_retries + 1):
-        try:
-            response = requests.get(url, headers=headers, timeout=timeout)
-            response.raise_for_status()
-
-            with open(output_path, "wb") as f:
-                f.write(response.content)
-            return True
-
-        except Exception as e:
-            if attempt < max_retries:
-                logger.warning(f"   下载失败 (第 {attempt} 次): {e}，{retry_delay}秒后重试...")
-                time.sleep(retry_delay)
-            else:
-                logger.error(f"   下载失败 (已重试 {max_retries} 次): {e}")
-                return False
-
-
-def check_captcha(ctx) -> bool:
-    """校验验证码碎片有效性"""
-    try:
-        raw = cv2.imread(ctx.temp_path("sprite.jpg"))
-        if raw is None:
-            logger.error("   验证码碎片图读取失败")
-            return False
-
-        # 分割碎片
-        w = raw.shape[1]
-        for i in range(3):
-            temp = raw[:, w // 3 * i: w // 3 * (i + 1)]
-            cv2.imwrite(ctx.temp_path(f"sprite_{i+1}.jpg"), temp)
-
-            # 检查是否为无效图片
-            with open(ctx.temp_path(f"sprite_{i+1}.jpg"), "rb") as f:
-                ocr_result = ctx.ocr.classification(f.read())
-                if ocr_result in ["0", "1"]:
-                    logger.warning(f"   碎片 {i+1} 无效（OCR结果: {ocr_result}）")
-                    return False
-
-        logger.info("   ✓ 所有碎片有效")
-        return True
-
-    except Exception as e:
-        logger.error(f"   验证码碎片校验失败: {e}")
-        return False
-
-
-def check_answer(result: dict, threshold: float) -> bool:
-    """检查验证码答案有效性"""
-    if not result or len(result) < 6:
-        logger.warning(f"   验证码识别结果不完整（仅有 {len(result) if result else 0} 个键，预期 6 个）")
-        return False
-
-    # 检查相似度
-    for i in range(3):
-        sim = float(result.get(f"sprite_{i+1}.similarity", 0))
-        if sim < threshold:
-            logger.error(f"   图案 {i+1} 识别率 {sim:.4f} 低于阈值 {threshold}")
-            return False
-
-    # 检查坐标唯一性
-    positions = [result.get(f"sprite_{i+1}.position") for i in range(3)]
-    if len(set(positions)) != 3:
-        logger.error(f"   验证码坐标重复: {positions}")
-        return False
-
-    logger.info("   ✓ 验证码答案有效")
-    return True
-
-
-def click_captcha(ctx, result: dict, captcha_img):
-    """点击验证码图案"""
-    slide_bg = ctx.wait.until(
-        EC.visibility_of_element_located((By.ID, "slideBg"))
-    )
-    style = slide_bg.get_attribute("style")
-
-    # 获取显示尺寸
-    try:
-        width = get_width_from_style(style)
-        height = get_height_from_style(style)
-        logger.info(f"   验证码显示尺寸: {width}x{height} px")
-    except ValueError:
-        size = slide_bg.size
-        width = float(size.get("width", 300))
-        height = float(size.get("height", 150))
-        logger.info(f"   验证码显示尺寸（元素获取）: {width}x{height} px")
-
-    # 原始图片尺寸
-    width_raw, height_raw = captcha_img.shape[1], captcha_img.shape[0]
-    logger.info(f"   验证码原始尺寸: {width_raw}x{height_raw} px")
-
-    # 依次点击三个图案
-    for i in range(3):
-        pos = result[f"sprite_{i+1}.position"]
-        sim = result[f"sprite_{i+1}.similarity"]
-        x, y = map(int, pos.split(","))
-
-        logger.info(f"🎯 图案 {i+1} 坐标({x},{y})，匹配率：{sim:.4f}")
-
-        # 计算实际点击坐标（适配缩放）
-        x_offset = -width / 2
-        y_offset = -height / 2
-        final_x = int(x_offset + x / width_raw * width) + random.randint(-1, 1)
-        final_y = int(y_offset + y / height_raw * height) + random.randint(-1, 1)
-
-        logger.info(f"   实际点击坐标: ({final_x}, {final_y})")
-
-        # 点击
-        ActionChains(ctx.driver).move_to_element_with_offset(
-            slide_bg, final_x, final_y
-        ).click().perform()
-
-        time.sleep(random.uniform(0.5, 1))
-
-
-def compute_similarity(img1_path: str, img2_path: str) -> Tuple[float, int]:
-    """计算两张图片的相似度"""
-    try:
-        img1 = cv2.imread(img1_path, cv2.IMREAD_GRAYSCALE)
-        img2 = cv2.imread(img2_path, cv2.IMREAD_GRAYSCALE)
-
-        if img1 is None or img2 is None:
-            return 0.0, 0
-
-        # 优先使用 SIFT，降级 ORB
-        try:
-            detector = cv2.SIFT_create()
-            norm = cv2.NORM_L2
-        except AttributeError:
-            detector = cv2.ORB_create()
-            norm = cv2.NORM_HAMMING
-
-        kp1, des1 = detector.detectAndCompute(img1, None)
-        kp2, des2 = detector.detectAndCompute(img2, None)
-
-        if des1 is None or des2 is None:
-            return 0.0, 0
-
-        bf = cv2.BFMatcher(norm, crossCheck=False)
-        matches = bf.knnMatch(des1, des2, k=2)
-
-        good = []
-        for match in matches:
-            if len(match) == 2:
-                m, n = match
-                if m.distance < 0.8 * n.distance:
-                    good.append(m)
-
-        if not matches:
-            return 0.0, 0
-
-        similarity = len(good) / len(matches)
-        return similarity, len(good)
-
-    except Exception as e:
-        logger.error(f"相似度计算失败: {e}")
-        return 0.0, 0
-
-
-def refresh_captcha(ctx) -> bool:
-    """刷新验证码"""
-    try:
-        # 用显式等待替代 find_element，避免元素尚未渲染时直接判定失败
-        reload_btn = ctx.wait.until(EC.element_to_be_clickable((By.ID, "reload")))
-        time.sleep(2)
-        reload_btn.click()
-        time.sleep(2)
-        logger.info("✅ 验证码已刷新")
-        return True
-    except TimeoutException:
-        logger.error("❌ 验证码刷新按钮未找到")
-        return False
-    except Exception as e:
-        logger.error(f"❌ 刷新验证码失败: {e}")
-        return False
-
-
-def clear_temp_dir(temp_dir: str):
-    """清空临时目录"""
-    if not os.path.exists(temp_dir):
-        os.makedirs(temp_dir, exist_ok=True)
-        return
-
-    for filename in os.listdir(temp_dir):
-        file_path = os.path.join(temp_dir, filename)
-        try:
-            if os.path.isfile(file_path):
-                os.remove(file_path)
-        except Exception:
-            pass
-
-
-def get_url_from_style(style: str) -> str:
-    """从 style 属性提取 URL"""
-    if not style:
-        raise ValueError("style 属性为空")
-
-    match = re.search(r'url\(["\']?(.*?)["\']?\)', style)
-    if not match:
-        raise ValueError(f"无法从 style 中解析 URL: {style}")
-
-    return match.group(1)
-
-
-def get_width_from_style(style: str) -> float:
-    """从 style 属性提取宽度"""
-    if not style:
-        raise ValueError("style 属性为空")
-
-    match = re.search(r'width:\s*([\d.]+)px', style)
-    if not match:
-        raise ValueError(f"无法从 style 中解析宽度: {style}")
-
-    return float(match.group(1))
-
-
-def get_height_from_style(style: str) -> float:
-    """从 style 属性提取高度"""
-    if not style:
-        raise ValueError("style 属性为空")
-
-    match = re.search(r'height:\s*([\d.]+)px', style)
-    if not match:
-        raise ValueError(f"无法从 style 中解析高度: {style}")
-
-    return float(match.group(1))
-
-
-# ------------------------------
-# 主流程模块
-# ------------------------------
-
-@dataclass
-class AccountResult:
-    """单个账号执行结果"""
-    username: str
-    login_success: bool = False
-    sign_in_success: bool = False
-    points_before: int = 0
-    points_after: int = 0
-    points_earned: int = 0
-    auto_renew_enabled: bool = False
-    renew_summary: str = ""
-    error_msg: str = ""
-
-    def is_success(self) -> bool:
-        """是否成功"""
-        return self.login_success and self.sign_in_success
-
-
-@dataclass
-class RuntimeContext:
-    """运行时上下文"""
-    driver: webdriver.Chrome
-    wait: WebDriverWait
-    ocr: ddddocr.DdddOcr
-    det: ddddocr.DdddOcr
-    temp_dir: str
-    config: dict
-
-    def temp_path(self, filename: str) -> str:
-        """获取临时文件路径"""
-        return os.path.join(self.temp_dir, filename)
-
-
-def init_logger():
-
-    """初始化日志"""
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s - %(levelname)s - %(message)s',
-        handlers=[logging.StreamHandler(sys.stdout)]
-    )
-    config_log = (
-        f"{('=' * 80)}\n"
-        "\n  脚本声明信息\n"
-        f"{('  '+'-' * 40)}\n"
-        "  雨云签到工具容器版 by fatekey ~\n"
-        "  Github发布页: https://github.com/fatekey/Rainyun-Qiandao\n"
-        f"{('  '+'-' * 40)}\n"
-        '  本项目为二次开发青龙脚本化运行\n'
-        '  本项目基于上述项目开发\n'
-        '  本项目仅作为学习参考，请勿用于其他用途\n'
-    )
-    logger.info(config_log)
-
-def get_random_user_agent(account_id: str) -> str:
-    """按当前时间推算 Chrome 版本，基于账号确定性选择 UA
-
-    同一账号每次得到相同 UA，不同账号不同，避免写死版本号暴露自动化特征。
+class BrowserServerManager:
+    """服务器自动续费管理（浏览器通道，待实现）
+
+    接口与 ServerManager 保持一致，流程层无需区分通道。
+    复用已登录的页面会话，不依赖 API Key。
     """
-    import hashlib
-    # Chrome 100 发布于 2022-03-29，约每 32 天一个大版本
-    base_date = datetime(2022, 3, 29).date()
-    current_ver = 100 + (datetime.now().date() - base_date).days // 32
-    user_agents = [
-        f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{current_ver}.0.0.0 Safari/537.36",
-        f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{current_ver - 1}.0.0.0 Safari/537.36",
-        f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{current_ver - 2}.0.0.0 Safari/537.36",
-        f"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{current_ver - 10}.0) Gecko/20100101 Firefox/{current_ver - 10}.0",
-        f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{current_ver}.0.0.0 Safari/537.36 Edg/{current_ver}.0.0.0",
-    ]
-    seed = int(hashlib.md5(account_id.encode()).hexdigest()[:8], 16)
-    return random.Random(seed).choice(user_agents)
+
+    def __init__(self, ctx: RuntimeContext, config: dict, renew_blacklist: set = None):
+        self.ctx = ctx
+        self.renew_days = config.get("renew_days", 7)
+        self.threshold_days = config.get("renew_threshold_days", 3)
+        self.min_reserve = config.get("min_points_reserve", 5000)
+        self.renew_blacklist = renew_blacklist or set()
+
+        logger.info("🔧 服务器管理器初始化成功（浏览器通道）")
+        logger.info(f"   续费天数: {self.renew_days} 天")
+        logger.info(f"   续费阈值: 剩余 {self.threshold_days} 天时触发")
+        logger.info(f"   保留积分: {self.min_reserve} 分")
+
+    def check_and_renew(self) -> Dict:
+        """检查所有服务器并自动续费（待实现）"""
+        raise NotImplementedError("浏览器续费通道尚未实现")
+
+    def generate_report(self, result: Dict) -> str:
+        """生成续费报告（待实现）"""
+        raise NotImplementedError("浏览器续费通道尚未实现")
 
 
-def init_selenium(config: dict, account_id: str = ""):
-    """初始化 Selenium 驱动（青龙面板专用）"""
-    logger.info("🔧 开始初始化 Selenium WebDriver")
-
-    clean_browser = Config.is_clean_browser(config)
-
-    # 仅干净模式启动 Xvfb 虚拟显示：Cap 的 instrumentation 在无头模式下容易超时，
-    # 改用有头模式渲染到虚拟屏可显著提升其执行速度。
-    # 旧模式走 headless，不需要也不应该启动 Xvfb。
-    if clean_browser:
-        if not os.environ.get("DISPLAY"):
-            try:
-                xvfb_proc = subprocess.Popen(
-                    ["Xvfb", ":99", "-screen", "0", "1920x1080x24"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                # 注册退出时回收，避免 Xvfb 进程残留到容器重启
-                atexit.register(lambda: xvfb_proc.terminate() if xvfb_proc.poll() is None else None)
-                os.environ["DISPLAY"] = ":99"
-                time.sleep(1.5)
-                logger.info("   - 已启动 Xvfb 虚拟显示 (:99)")
-            except FileNotFoundError:
-                logger.warning("   - 未找到 Xvfb，回退到无头模式")
-        else:
-            logger.info(f"   - 复用已有显示: {os.environ.get('DISPLAY')}")
-
-    has_display = bool(os.environ.get("DISPLAY"))
-
-    ops = Options()
-    # 青龙面板必需配置
-    ops.add_argument("--no-sandbox")
-    ops.add_argument("--disable-dev-shm-usage")
-
-    # 干净浏览器模式：Cap 的 instrumentation 会检测 Selenium/CDP/stealth 篡改，
-    # 该模式下尽量不做任何指纹伪装，保留真实浏览器特征。
-    if clean_browser:
-        ops.add_argument("--disable-blink-features=AutomationControlled")
-        ops.add_experimental_option("excludeSwitches", ["enable-automation"])
-        ops.add_experimental_option("useAutomationExtension", False)
-        logger.info("   - 已启用干净浏览器模式（不做指纹伪装）")
-    else:
-        ops.add_argument("--disable-blink-features=AutomationControlled")
-        ops.add_experimental_option("excludeSwitches", ["enable-automation"])
-        ops.add_experimental_option('useAutomationExtension', False)
-        logger.info("   - 已启用反自动化检测配置（旧模式）")
-
-    # 旧模式强制无头（参考项目行为）；干净模式靠 Xvfb 有头
-    if not clean_browser:
-        ops.add_argument("--headless")
-        ops.add_argument("--disable-gpu")
-        logger.info("   - 已配置无头模式（旧模式）")
-    elif not has_display:
-        logger.warning("   - 干净模式需要 DISPLAY/Xvfb，Chrome 可能无法启动")
-    # 干净模式使用常见 Xvfb 屏幕内的尺寸，避免触发 Cap 的 window_exceeds_screen
-    window_size = "1280,900" if clean_browser else "1920,1080"
-    ops.add_argument(f"--window-size={window_size}")
-    logger.info(f"   - 已配置窗口尺寸: {window_size.replace(',', 'x')}")
-
-    # 干净模式使用 Chrome 原生 User-Agent；旧模式使用按账号确定性生成的 UA
-    if clean_browser:
-        logger.info("   - 使用 Chrome 原生 User-Agent")
-    else:
-        user_agent = get_random_user_agent(account_id)
-        ops.add_argument(f"--user-agent={user_agent}")
-        logger.info(f"   - 已设置 User-Agent: {user_agent[:60]}...")
-
-    # 禁用后台节流：Cap 人机验证的 instrumentation 脚本跑在隐藏 iframe 中，
-    # 无头模式下隐藏页面/iframe 的定时器会被节流，导致脚本 20 秒内无法应答（instr_timeout）
-    ops.add_argument("--disable-background-timer-throttling")
-    ops.add_argument("--disable-backgrounding-occluded-windows")
-    ops.add_argument("--disable-renderer-backgrounding")
-    ops.add_argument("--disable-features=CalculateNativeWinOcclusion")
-    logger.info("   - 已禁用后台定时器节流（保障人机验证脚本运行）")
-
-    # 青龙面板固定路径
-    driver_path = "/usr/bin/chromedriver"
-    if not os.path.exists(driver_path):
-        logger.error(f"❌ 未找到 chromedriver: {driver_path}")
-        logger.error("请在青龙终端执行：apt update && apt install -y chromium chromium-driver xvfb")
-        logger.error("注意：chromium 与 chromium-driver 版本必须一致，可用 --version 核对")
-        raise FileNotFoundError(f"chromedriver not found at {driver_path}")
-
-    logger.info(f"   - ChromeDriver 路径: {driver_path}")
-
-    try:
-        service = Service(executable_path=driver_path)
-        driver = webdriver.Chrome(service=service, options=ops)
-        driver.delete_all_cookies()
-        logger.info("✅ Selenium WebDriver 初始化成功")
-        return driver
-    except Exception as e:
-        logger.error(f"❌ Selenium 初始化失败: {e}")
-        raise
-
-
-def inject_stealth_js(driver, config: dict):
-    """注入反检测脚本（支持相对路径）
-
-    干净浏览器模式（clean_browser 默认开启）下不注入 stealth/指纹脚本，
-    因为 Cap 会把这类篡改判定为自动化；只清理 ChromeDriver 注入的
-    cdc_ / $cdc_ 标记（Cap 会扫描这些全局变量）。
-    """
-    clean_browser = Config.is_clean_browser(config)
-
-    if clean_browser:
-        cleanup_js = """
-        (function () {
-          function clean() {
-            try {
-              Object.keys(window).forEach(function (k) {
-                if (k.indexOf('cdc_') === 0 || k.indexOf('$cdc_') === 0) {
-                  try { delete window[k]; } catch (e) {}
-                }
-              });
-            } catch (e) {}
-            try {
-              Object.keys(document).forEach(function (k) {
-                if (k.indexOf('cdc_') === 0 || k.indexOf('$cdc_') === 0) {
-                  try { delete document[k]; } catch (e) {}
-                }
-              });
-            } catch (e) {}
-          }
-          clean();
-          setTimeout(clean, 0);
-          setTimeout(clean, 100);
-          setInterval(clean, 500);
-          document.addEventListener('DOMContentLoaded', clean);
-        })();
-        """
-        driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": cleanup_js})
-        logger.info("✅ 干净浏览器模式：跳过 stealth，仅清理 cdc_ 标记")
-        return
-
-    # 获取主脚本所在目录
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-
-    # 从配置读取相对路径
-    relative_path = config.get("stealth_js_path", "../tools/stealth.min.js")
-
-    # 拼接完整路径
-    script_path = os.path.join(script_dir, relative_path)
-    script_path = os.path.abspath(script_path)  # 转为绝对路径
-
-    logger.info(f"🔧 检查反检测脚本: {script_path}")
-
-
-    if not os.path.exists(script_path):
-        logger.warning(f"⚠️  未找到 stealth.min.js: {script_path}")
-        logger.warning("   旧模式将跳过反检测脚本注入，继续运行（建议改用 clean_browser=true）")
-        logger.warning("   下载地址: https://raw.githubusercontent.com/berstend/puppeteer-extra/master/packages/puppeteer-extra-plugin-stealth/evasions/stealth.min.js")
-        return
-
-    with open(script_path, "r", encoding="utf-8") as f:
-        js = f.read()
-
-    driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": js})
-    logger.info("✅ 已注入 stealth.min.js 反检测脚本")
-
+# ===== 功能族 · 雨云页面观察 =====
 
 def _inject_login_hook(driver) -> None:
     """注入网络钩子，记录登录相关接口的响应体，便于定位登录失败原因"""
@@ -1347,14 +1448,566 @@ def _login_server_hint(driver) -> str:
     return " | ".join(dict.fromkeys(hints))
 
 
+def _inject_reward_hook(driver) -> None:
+    """注入网络钩子，抓取签到奖励领取接口的请求与响应，并采集 Cap 组件事件，
+    便于定位签到失败原因（window.__rainyunReward / window.__capEvents）"""
+    try:
+        driver.execute_script(
+            "if(window.__rainyunReward) return;"
+            "window.__rainyunReward=[];"
+            "function keep(url,m){"
+            "if(/cap\\.|captcha|captcha-|__cf|sentry|analytics/i.test(url||''))return false;"
+            "if(/reward|check-?in|sign-?in|earn|point/i.test(url||''))return true;"
+            "return /POST|PUT|PATCH/i.test(m||'');}"
+            "function rec(item){"
+            "try{if(window.__rainyunReward.length>=30)return;"
+            "window.__rainyunReward.push(item);}catch(e){}}"
+            "var f=window.fetch;"
+            "if(f){window.fetch=function(){"
+            "var a=arguments;"
+            "var u=(typeof a[0]==='string')?a[0]:(a[0]&&a[0].url)||'';"
+            "var m=(a[1]&&a[1].method)||(a[0]&&a[0].method)||'GET';"
+            "if(!keep(u,m))return f.apply(this,a);"
+            "var q=(a[1]&&a[1].body)||'';"
+            "var row={method:m,url:String(u).slice(0,160),"
+            "req:String(q||'').slice(0,400),status:null,resp:null};"
+            "rec(row);"
+            "return f.apply(this,a).then(function(r){"
+            "try{r.clone().text().then(function(t){row.status=r.status;"
+            "row.resp=String(t||'').slice(0,600);}).catch(function(){});}catch(e){}"
+            "return r;});};}"
+            "var op=XMLHttpRequest.prototype.open;"
+            "var sd=XMLHttpRequest.prototype.send;"
+            "XMLHttpRequest.prototype.open=function(m,u){this.__rm=m;this.__ru=u;"
+            "return op.apply(this,arguments);};"
+            "XMLHttpRequest.prototype.send=function(b){"
+            "var x=this;"
+            "if(!keep(x.__ru,x.__rm))return sd.apply(this,arguments);"
+            "var row={method:x.__rm||'GET',url:String(x.__ru||'').slice(0,160),"
+            "req:String(b||'').slice(0,400),status:null,resp:null};"
+            "rec(row);"
+            "x.addEventListener('load',function(){"
+            "row.status=x.status;"
+            "row.resp=String(x.responseText||'').slice(0,600);});"
+            "return sd.apply(this,arguments);};"
+            # Cap 组件事件采集：data-state 迁移与 token 出现，供失败取证区分
+            # 「PoW 已完成但兑换被拒」与「PoW 未完成」
+            "if(window.__capEvents) return;"
+            "window.__capEvents=[];"
+            "function capRec(type,val){"
+            "try{if(window.__capEvents.length>=20)return;"
+            "window.__capEvents.push({t:Math.round(performance.now()),type:type,value:val});}"
+            "catch(e){}}"
+            "var lastState=null,lastTok=-1,seenWidget=false;"
+            "setInterval(function(){"
+            "try{"
+            "var w=document.querySelector('cap-widget');"
+            "if(!w){if(seenWidget){seenWidget=false;lastState=null;lastTok=-1;"
+            "capRec('widget','removed');}return;}"
+            "if(!seenWidget){seenWidget=true;capRec('widget','attached');}"
+            "if(!w.shadowRoot)return;"
+            "var c=w.shadowRoot.querySelector('.captcha');"
+            "var st=c?(c.getAttribute('data-state')||'none'):'no-captcha';"
+            "if(st!==lastState){lastState=st;capRec('state',st);}"
+            "var i=w.shadowRoot.querySelector('input[name=\"cap-token\"]');"
+            "var len=i&&i.value?i.value.length:0;"
+            "if(len!==lastTok){lastTok=len;capRec('token',len?('长度'+len):'空');}"
+            "}catch(e){}},250);"
+        )
+    except Exception as e:
+        logger.warning(f"   签到网络钩子注入失败: {e}")
+
+
+def _log_reward_requests(driver) -> None:
+    """输出签到接口抓取结果（依赖 _inject_reward_hook 注入的钩子）"""
+    try:
+        items = driver.execute_script("return window.__rainyunReward || [];") or []
+    except Exception as e:
+        logger.warning(f"   签到接口抓取读取失败: {e}")
+        return
+
+    if not items:
+        logger.error("   未捕获到签到相关接口请求")
+        return
+
+    logger.error(f"   捕获签到相关接口 {len(items)} 条:")
+    for idx, item in enumerate(items, 1):
+        logger.error(
+            f"     [{idx}] {item.get('method')} {item.get('url')} -> {item.get('status')}"
+        )
+        if item.get("req"):
+            logger.error(f"         请求体: {item.get('req')}")
+        if item.get("resp"):
+            logger.error(f"         响应体: {item.get('resp')}")
+
+
+def classify_checkin_button(text: str) -> str:
+    """把签到入口按钮文案归类，用于判定是否可点击、是否已完成。
+
+    返回：
+      claim   —— 尚未签到，需要点击
+      done    —— 已完成，不再点击
+      blocked —— 需绑定/实名等前置条件，不可签到
+      empty   —— 文案为空，无法判断（不得判为成功）
+      unknown —— 无法识别的文案（不得判为成功）
+    """
+    normalized = (text or "").strip()
+    if not normalized:
+        return "empty"
+    if any(k in normalized for k in DONE_KEYWORDS):
+        return "done"
+    # 必须早于 claim：这类文案含「签到」，否则会被误判为可点击
+    if any(k in normalized for k in BLOCKED_KEYWORDS):
+        return "blocked"
+    if any(k in normalized for k in CLAIM_KEYWORDS):
+        return "claim"
+    return "unknown"
+
+
+# 积分节点定位：既含「分」又含数字，避免命中「积分」这类无数字的纯标题
+POINTS_TEXT_JS = (
+    "const hs=Array.from(document.querySelectorAll('h3'));"
+    "for(const h of hs){const t=h.innerText||'';"
+    "if(/分/.test(t)&&/\\d/.test(t))return t;}"
+    "return '';"
+)
+
+
+def _read_points_text(driver) -> str:
+    """读取页面积分节点文本（形如 "43,284 分  提现¥"），读不到返回空串"""
+    try:
+        return driver.execute_script(POINTS_TEXT_JS) or ""
+    except Exception:
+        return ""
+
+
+def read_points_page(ctx: RuntimeContext, *, navigate: bool = False) -> int:
+    """功能族 · 页面读积分：navigate=True 先跳转赚取积分页并等渲染，False 直接读当前页
+
+    两种模式共用同一套取文本与解析口径。读取失败统一返回 -1，
+    以便与「真的读到 0 分」区分（下游以 > 0 判定有效性）。
+
+    navigate=False 时不打日志：签到结果轮询会高频调用，避免刷屏。
+    """
+    if navigate:
+        logger.info("=" * 60)
+        logger.info(f"🌐 访问赚取积分页: {URL_EARN}")
+        ctx.driver.get(URL_EARN)
+        ctx.driver.implicitly_wait(5)
+        logger.info(f"   当前页面URL: {ctx.driver.current_url}")
+        logger.info(f"   当前页面标题: {ctx.driver.title}")
+
+        # 积分数字由接口返回后渲染，元素出现时文本可能仍是空串，等文本真正含数字再取值
+        try:
+            ctx.wait.until(lambda d: re.findall(r'\d+', _read_points_text(d)))
+        except TimeoutException:
+            logger.warning("⚠️  积分数字未在超时内渲染")
+            return -1
+
+    raw = _read_points_text(ctx.driver)
+    digits = re.findall(r'\d+', raw)
+    if not digits:
+        return -1
+
+    current_points = int("".join(digits))
+    if navigate:
+        rate = ctx.config.get("points_to_cny_rate") or 2000
+        logger.info(f"💰 当前积分: {current_points} （约 {current_points / rate:.2f} 元）")
+    return current_points
+
+
+def _pick_message(resp: str) -> str:
+    """从接口响应里取出 message 字段，取不到返回空串"""
+    try:
+        data = json.loads(resp)
+        if isinstance(data, dict):
+            return str(data.get("message") or data.get("msg") or "")
+    except Exception:
+        pass
+    m = re.search(r'"(?:message|msg)"\s*:\s*"([^"]*)"', resp)
+    return m.group(1) if m else ""
+
+
+def _check_reward_api(driver):
+    """从抓取到的领取接口响应里读结论，返回 (state, reason) 或 None
+
+    服务端响应比 DOM 与 toast 都可靠：前端在领取失败时不会刷新状态，
+    若只等 DOM 变化，会一直空等到超时。
+    """
+    try:
+        items = driver.execute_script("return window.__rainyunReward || [];") or []
+    except Exception:
+        return None
+    for item in reversed(items):
+        url = str(item.get("url") or "")
+        if "reward/tasks" not in url or str(item.get("method") or "").upper() != "POST":
+            continue
+        status = item.get("status")
+        resp = str(item.get("resp") or "")
+        # 优先按业务码判断，业务码缺失时退回 HTTP 状态码
+        if "30107" in resp:
+            return "rejected", f"接口返回 30107（{_pick_message(resp) or '今日奖励已被领取'}）"
+        if status == 200 and '"code":200' in resp.replace(" ", ""):
+            return "success", "接口返回 200（领取成功）"
+        if status and int(status) >= 400:
+            return "rejected", f"接口返回 {status}（{_pick_message(resp) or '领取被拒绝'}）"
+    return None
+
+
+def wait_sign_in_result(ctx: RuntimeContext, points_before: int = -1) -> dict:
+    """等待签到结果（页面状态观察，不做重试决策），并在轮询过程中持续采集页面提示
+
+    判定信号（按优先级，结果不限于成功，也含拒绝 / 受限 / 前置条件）：
+    1. 领取接口响应（_check_reward_api，最可靠）
+    2. 页面 toast 提示（已签到 / 领取成功 / 已领取过 / 网络受限）
+    3. 弹窗标题（今日已签到 / 绑定实名前置条件）
+    4. 签到卡片 badge 变为完成态
+    5. 积分较签到前实际增加（硬证据）
+
+    页面提示（toast）只存活数秒，必须在每轮轮询里采集并累积去重；
+    若只在最终判失败时读取一次，提示早已消失，无法判断服务端拒绝原因。
+
+    返回 dict：
+      state     —— success / already / rejected / blocked / ip_limited / failed
+                   rejected 表示服务端明确拒绝发放（如「今天的签到奖励已经领取过了」），
+                   但无法区分是该账号自身已领还是当前网络/环境已被占用，故单独成一档，
+                   结论不可再变，无需重试
+      reason    —— 判定依据
+      toasts    —— 轮询期间采集到的全部提示文本
+      snapshot  —— 结束时的页面状态快照
+    """
+    seen_toasts = []
+    state = {"state": "failed", "reason": ""}
+    # 积分读取需要执行 JS，按轮次节流，避免每 0.5 秒一次拖慢轮询
+    poll_count = {"n": 0}
+    # 迟到验证码：网络较慢时组件可能在初次求解窗口之后才出现，
+    # 若不持续检测，整个确认窗口都会在「等待一个永远不会完成的请求」中空耗
+    late_cap = {"clicks": 0}
+
+    # 提示文案里能直接读出结论的关键字
+    ALREADY_TOAST = ("今日已签到", "今天已签到", "已签到过")
+    SUCCESS_TOAST = ("签到成功", "领取成功", "已领取")
+    # 服务端明确拒绝发放：今日奖励已被领走，但归属（本账号 / 当前网络）不确定
+    REJECTED_TOAST = ("已经领取过了", "已领取过", "领取过了", "明天再来", "已被领取")
+    # 用组合词而非单字匹配，避免「操作频繁」之类提示被误判成网络受限
+    LIMIT_TOAST = ("同一IP", "同一网络", "同一设备", "IP地址", "当前网络",
+                   "网络环境", "请求频繁", "操作频繁", "频率限制", "访问受限")
+
+    def _snapshot(driver):
+        return driver.execute_script(
+            "const out={};"
+            "const b=document.querySelector('button.daily-check-in-task .badge');"
+            "out.badge=b?b.innerText.trim():null;"
+            "const t=document.querySelector('.daily-check-in__title');"
+            "out.title=t?t.innerText.trim():null;"
+            "const s=document.querySelector('.daily-check-in__status');"
+            "out.status=s?s.innerText.trim():null;"
+            "const ts=[];"
+            "document.querySelectorAll('.toast-body,.toast,.alert,.b-toast,.notification,"
+            ".el-message,[role=\"alert\"],.swal2-html-container')"
+            ".forEach(function(n){const x=(n.innerText||'').trim();if(x)ts.push(x);});"
+            "out.toast=ts.length?ts.join(' | '):null;"
+            "return out;"
+        ) or {}
+
+    def _collect_toasts(snap):
+        """累积本轮可见提示，返回本轮新出现的提示列表"""
+        fresh = []
+        raw = snap.get("toast")
+        if not raw:
+            return fresh
+        for piece in raw.split(" | "):
+            piece = piece.strip()
+            if piece and piece not in seen_toasts:
+                seen_toasts.append(piece)
+                fresh.append(piece)
+                logger.info(f"   页面提示: {piece}")
+        return fresh
+
+    def _try_late_captcha(driver):
+        """检测并处理迟到的验证码组件
+
+        只在组件处于「尚未开始求解」（无 data-state 或 error）时才补点击：
+        已在 verifying/done 的组件重复点击会打断求解甚至重复提交。
+        """
+        if late_cap["clicks"] >= 2:
+            return None
+        try:
+            st = driver.execute_script(
+                "const w=document.querySelector('cap-widget');"
+                "if(!w) return 'none';"
+                "if(!w.shadowRoot) return 'pending';"
+                "const c=w.shadowRoot.querySelector('.captcha');"
+                "if(!c) return 'none';"
+                "const s=c.getAttribute('data-state')||'';"
+                "if(s==='verifying'||s==='done') return s;"
+                "const t=w.shadowRoot.querySelector('.captcha-trigger');"
+                "if(!t) return s||'pending';"
+                "if(t.hasAttribute('disabled')) return 'disabled';"
+                "t.click();"
+                "return 'clicked';"
+            )
+        except Exception:
+            return None
+
+        if st == "clicked":
+            late_cap["clicks"] += 1
+            logger.info(f"   检测到迟到的验证码组件，已补点击（第 {late_cap['clicks']} 次）")
+        return st
+
+    def _poll(driver):
+        snap = _snapshot(driver)
+        fresh = _collect_toasts(snap)
+        badge = (snap.get("badge") or "").strip()
+        title = (snap.get("title") or "").strip()
+        status = (snap.get("status") or "").strip()
+
+        # 接口响应最可靠：服务端已明确答复时不必再等 DOM 刷新
+        api_result = _check_reward_api(driver)
+        if api_result:
+            state.update(state=api_result[0], reason=api_result[1])
+            return True
+
+        # 提示优先：服务端的明确结论比 DOM 更可靠
+        for text in fresh:
+            if any(k in text for k in ALREADY_TOAST):
+                state.update(state="already", reason=f"页面提示 [{text}]")
+                return True
+        for text in fresh:
+            if any(k in text for k in REJECTED_TOAST):
+                state.update(state="rejected", reason=f"页面提示 [{text}]")
+                return True
+        for text in fresh:
+            if any(k in text for k in SUCCESS_TOAST):
+                state.update(state="success", reason=f"页面提示 [{text}]")
+                return True
+        for text in fresh:
+            if any(k in text for k in LIMIT_TOAST):
+                state.update(state="ip_limited", reason=f"页面提示 [{text}]")
+                return True
+
+        # 绑定/实名等前置条件只体现在弹窗标题，此时 Cap 组件根本不会加载，
+        # 继续空等只会白耗整个确认窗口，需立即结束
+        if any(k in title for k in ("绑定", "实名")):
+            state.update(state="blocked", reason=f"弹窗标题 [{title}]")
+            return True
+
+        if classify_checkin_button(badge) == "done":
+            state.update(state="success", reason=f"入口文案 [{badge}]")
+            return True
+        if "今日已签到" in title:
+            state.update(state="already", reason=f"弹窗标题 [{title}]")
+            return True
+        if "已领取" in status:
+            state.update(state="success", reason=f"弹窗状态 [{status}]")
+            return True
+
+        # 积分实际增加是服务端确实发放的硬证据，可覆盖前端未刷新的情况
+        # 此处不跳转、不打日志，直接读当前页（navigate=False）
+        poll_count["n"] += 1
+        if points_before > 0 and poll_count["n"] % 4 == 0:
+            current = read_points_page(ctx, navigate=False)
+            if current > points_before:
+                state.update(state="success", reason=f"积分 {points_before} -> {current}")
+                return True
+
+        # 每 6 轮（约 3 秒）检查一次是否有迟到的验证码需要补点
+        if poll_count["n"] % 6 == 0:
+            _try_late_captcha(driver)
+        return False
+
+    try:
+        # Cap 求解本身可能耗时较久，此处独立放宽到 60 秒，避免过早判失败
+        WebDriverWait(ctx.driver, 60).until(_poll)
+    except TimeoutException:
+        pass
+
+    # 超时后再采集一次，避免最后几秒弹出的提示被漏掉
+    snap = {}
+    try:
+        snap = _snapshot(ctx.driver)
+        _collect_toasts(snap)
+    except Exception:
+        pass
+
+    result = {
+        "state": state["state"],
+        "reason": state["reason"],
+        "toasts": list(seen_toasts),
+        "snapshot": snap,
+    }
+    if result["state"] == "failed":
+        logger.error(f"   签到状态快照: {snap}")
+        if seen_toasts:
+            logger.error(f"   轮询期间页面提示: {' | '.join(seen_toasts)}")
+    return result
+
+
+def pick_reward_button(ctx: RuntimeContext, timeout: int = 15):
+    """定位签到弹窗里的奖励按钮，返回 (元素, 是否命中优先档位)
+
+    优先精确命中「500 积分」（SIGNIN_REWARD_TEXT）；匹配不到时回退弹窗内
+    首个可用奖励按钮，使站点调整文案或档位时不至于直接失败。
+    """
+    deadline = time.time() + timeout
+    fallback = None
+    wanted = SIGNIN_REWARD_TEXT.replace(" ", "")
+    while time.time() < deadline:
+        try:
+            buttons = ctx.driver.find_elements(
+                By.CSS_SELECTOR, "button.daily-check-in__reward")
+        except Exception:
+            buttons = []
+        for btn in buttons:
+            try:
+                if not btn.is_displayed() or not btn.is_enabled():
+                    continue
+                text = (btn.text or "").replace(" ", "")
+                if wanted in text:
+                    return btn, True
+                if fallback is None:
+                    fallback = btn
+            except Exception:
+                continue
+        if fallback is not None:
+            break
+        time.sleep(0.5)
+    return (fallback, False) if fallback is not None else (None, False)
+
+
+# ===== 功能族 · 报告与通知 =====
+
+def generate_summary_report(results: List[AccountResult], config: dict) -> str:
+    """生成汇总报告
+
+    Args:
+        results: 所有账号的执行结果
+        config: 配置字典
+
+    Returns:
+        汇总报告文本
+    """
+    lines = []
+    lines.append("=" * 60)
+    lines.append("📊 雨云签到任务执行报告")
+    lines.append("=" * 60)
+
+    # 统计信息
+    total = len(results)
+    success = sum(1 for r in results if r.is_success())
+    failed = total - success
+    # 今日已签到的账号本次没有新发放，单独统计以免与「本次新领取」混淆
+    already_done = sum(1 for r in results if r.is_success() and r.already_done)
+    newly_signed = success - already_done
+
+    lines.append(f"\n📈 总体统计:")
+    lines.append(f"  总账号数: {total}")
+    lines.append(f"  ✅ 成功: {success}")
+    if already_done:
+        lines.append(f"    ├ 本次新领取: {newly_signed}")
+        lines.append(f"    └ 今日已签到: {already_done}")
+    lines.append(f"  ❌ 失败: {failed}")
+
+    # 积分统计：读取失败的账号该字段为 0，若直接求和会把总数严重拉低，
+    # 因此签到前 / 签到后各自独立过滤样本，互不牵连（签到后读失败不应丢掉签到前的值）
+    before_vals = [r.points_before for r in results if r.points_before > 0]
+    after_vals = [r.points_after for r in results if r.points_after > 0]
+    total_points_before = sum(before_vals)
+    total_points_after = sum(after_vals)
+    total_earned = sum(r.points_earned for r in results if r.points_earned > 0)
+
+    if before_vals or after_vals:
+        lines.append(
+            f"\n💰 积分统计（签到前 {len(before_vals)} 个 / 签到后 {len(after_vals)} 个账号有数据）:"
+        )
+        lines.append(f"  签到前总积分: {total_points_before}")
+        lines.append(f"  签到后总积分: {total_points_after}")
+        lines.append(f"  本次获得: {total_earned} 分")
+        lines.append(f"  约合人民币: {total_points_after / (config.get('points_to_cny_rate') or 2000):.2f} 元")
+
+    # 各账号详情
+    lines.append(f"\n📋 各账号详情:")
+    lines.append("-" * 60)
+
+    for idx, result in enumerate(results, 1):
+        lines.append(f"\n【账号 {idx}】 {result.username}")
+        lines.append(f"  代理: {result.proxy_used or '直连'}")
+
+        if result.is_success():
+            if result.already_done:
+                lines.append("  状态: ✅ 今日已签到（本次无新增）")
+            else:
+                lines.append("  状态: ✅ 成功")
+            if result.points_after > 0:
+                # 读取失败一侧为 -1 或 0，直接拼接会显示成 "-1 → 43284" 这类无效数据
+                if result.points_before > 0:
+                    lines.append(f"  积分: {result.points_before} → {result.points_after} (+{result.points_earned})")
+                else:
+                    lines.append(f"  积分: 签到前未读到 → {result.points_after}")
+        else:
+            lines.append("  状态: ❌ 失败")
+            lines.append(f"  原因: {result.error_msg}")
+
+        # 续费独立于签到结果，失败账号同样可能已完成续费，需一并展示
+        if result.auto_renew_enabled:
+            lines.append("  自动续费: ✅ 已启用")
+            if result.renew_summary:
+                for line in result.renew_summary.splitlines():
+                    lines.append(f"    {line}")
+        else:
+            lines.append("  自动续费: ⏭️  未启用")
+
+    lines.append("\n" + "=" * 20)
+    lines.append(f"📅 执行时间: {time.strftime('%Y-%m-%d %H:%M:%S')}")
+    lines.append("=" * 20)
+
+    return "\n".join(lines)
+
+
+def send_notification(title: str, content: str):
+    """发送通知（优先青龙 QLAPI，非青龙环境本地输出兜底）
+
+    Args:
+        title: 通知标题
+        content: 通知内容
+    """
+    try:
+        # QLAPI 由青龙面板运行环境注入，无需在本文件中定义或导入；
+        # 非青龙环境（如本地直接运行）下 QLAPI 未定义会抛 NameError，进入下方本地输出兜底。
+        try:
+            print(QLAPI.notify(title, content))
+            logger.info("✅ 通知已发送（青龙面板notify）")
+            return
+        except (ImportError, NameError):
+            pass
+
+        # 非青龙环境：本地输出日志
+        logger.info("=" * 60)
+        logger.info("📬 执行结果通知:")
+        logger.info("-" * 60)
+        logger.info(content)
+        logger.info("=" * 60)
+        logger.info("💡 提示: 如需推送通知，请在青龙面板配置通知渠道")
+
+    except Exception as e:
+        logger.warning(f"⚠️  发送通知失败: {e}")
+
+
+# ------------------------------
+# 流程族（拥有顺序与失败策略）
+# ------------------------------
+
 def do_login(ctx: RuntimeContext, username: str, password: str) -> bool:
-    """执行登录"""
+    """流程族 · 登录流程：填表 → 提交 → 验证码处理（Cap）→ 确认跳转
+
+    失败策略：返回 False，由账号流程决定是否重试。
+    """
     try:
         logger.info("=" * 60)
         logger.info("⏳ 发起登录请求")
-        logger.info("🌐 访问雨云登录页: https://app.rainyun.com/auth/login")
+        logger.info(f"🌐 访问雨云登录页: {URL_LOGIN}")
 
-        ctx.driver.get("https://app.rainyun.com/auth/login")
+        ctx.driver.get(URL_LOGIN)
         logger.info(f"   当前页面标题: {ctx.driver.title}")
         logger.info(f"   当前页面URL: {ctx.driver.current_url}")
 
@@ -1375,30 +2028,19 @@ def do_login(ctx: RuntimeContext, username: str, password: str) -> bool:
         login_btn.click()
         logger.info("⏳ 正在登录中，耗时较长请稍等……")
 
-        # 同时观察腾讯滑块、Cap 验证码是否出现，以及 URL 是否已离开登录页
+        # 同时观察 Cap 验证码是否出现，以及 URL 是否已离开登录页
         logger.info("🔍 检查是否触发登录验证码...")
-        captcha_kind = None
+        cap_shown = False
         deadline = time.time() + ctx.config["timeout"]
         while time.time() < deadline:
-            if ctx.driver.find_elements(By.ID, "tcaptcha_iframe_dy"):
-                captcha_kind = "tcaptcha"
-                break
             if ctx.driver.find_elements(By.CSS_SELECTOR, "cap-widget"):
-                captcha_kind = "cap"
+                cap_shown = True
                 break
             if "/auth/login" not in ctx.driver.current_url:
                 break
             time.sleep(0.5)
 
-        if captcha_kind == "tcaptcha":
-            logger.warning("⚠️  触发腾讯滑块验证码！")
-            ctx.driver.switch_to.frame("tcaptcha_iframe_dy")
-            if not process_captcha(ctx, ctx.config):
-                logger.error("❌ 登录验证码处理失败")
-                return False
-            logger.info("✅ 登录验证码处理成功")
-            ctx.driver.switch_to.default_content()
-        elif captcha_kind == "cap":
+        if cap_shown:
             logger.warning("⚠️  触发 Cap 人机验证！")
             if not solve_cap_captcha(ctx):
                 logger.error("❌ Cap 人机验证处理失败")
@@ -1443,7 +2085,7 @@ def do_login(ctx: RuntimeContext, username: str, password: str) -> bool:
         logger.info(f"   当前页面标题: {ctx.driver.title}")
 
         if "dashboard" not in current_url:
-            logger.error(f"❌ 登录失败！未跳转到控制台页面")
+            logger.error("❌ 登录失败！未跳转到控制台页面")
             logger.error(f"   当前URL: {current_url}")
             logger.error(f"   服务端响应: {_login_server_hint(ctx.driver) or '（未捕获到登录接口响应）'}")
             return False
@@ -1470,160 +2112,45 @@ def do_login(ctx: RuntimeContext, username: str, password: str) -> bool:
         return False
 
 
-def solve_cap_captcha(ctx: RuntimeContext) -> bool:
-    """处理新版 Cap PoW 人机验证（shadow DOM 组件）
+def do_sign_in(ctx: RuntimeContext, points_before: int = -1, max_retries: int = 0) -> dict:
+    """流程族 · 签到流程：进入赚取积分页 → 选奖励 → Cap 人机验证 → 确认结果
 
-    要点（参考同类项目实践）：
-    1. 可点击的是 shadowRoot 内的 .captcha-trigger（role=button），
-       外层 .captcha 只是容器；且就绪前带 disabled，需等其解除再点。
-    2. 不依赖组件内部实现判断成功，改为观察业务状态（由 wait_sign_in_result 负责），
-       此处只负责把验证触发出去。
+    失败策略：只重试「结果无法确认」这类可通过重跑解决的失败；
+    需绑定/实名、网络受限属于确定性失败，重试只会重复消耗时间。
+    返回 dict：success / already_done / retryable / msg
     """
-    try:
-        logger.info("   等待 Cap 人机验证组件加载...")
-        ctx.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "cap-widget")))
-        logger.info("   检测到 Cap 人机验证组件，准备点击触发")
-
-        # 提升 solver worker 数；但不宜占满全部核心，需给 instrumentation 脚本留出 CPU
-        worker_info = ctx.driver.execute_script(
-            "const w=document.querySelector('cap-widget');"
-            "if(w) w.setAttribute('data-cap-worker-count','2');"
-            "return {cores:(navigator.hardwareConcurrency||0)};"
-        ) or {}
-        logger.info(
-            f"   求解器配置: CPU核心={worker_info.get('cores')}, "
-            f"worker数={min(worker_info.get('cores') or 8, 2)}"
-        )
-
-        def click_trigger(driver):
-            """点击 .captcha-trigger；未就绪返回 disabled"""
-            return driver.execute_script(
-                "const w=document.querySelector('cap-widget');"
-                "if(!w||!w.shadowRoot) return 'no-widget';"
-                "const t=w.shadowRoot.querySelector('.captcha-trigger');"
-                "if(!t) return 'no-trigger';"
-                "if(t.hasAttribute('disabled')) return 'disabled';"
-                "t.click();"
-                "return 'clicked';"
-            )
-
-        # 轮询等待触发按钮就绪（最多 10 秒），就绪后点击
-        clicked = False
-        last_state = None
-        deadline = time.time() + 10
-        while time.time() < deadline:
-            last_state = click_trigger(ctx.driver)
-            if last_state == "clicked":
-                clicked = True
-                break
-            if last_state == "no-widget":
-                logger.warning("   验证组件已消失，跳过点击")
-                return True
-            time.sleep(0.4)
-
-        if not clicked:
-            logger.error(f"   无法点击验证按钮（状态: {last_state}）")
-            return False
-
-        logger.info("   已点击验证按钮，等待求解完成...")
-
-        # 等组件进入完成态；gone 只代表组件已销毁，不能作为成功依据
-        def _cap_finished(driver):
-            # data-state 设在 .captcha 容器上，取值仅有 verifying / done / error
-            return driver.execute_script(
-                "const w=document.querySelector('cap-widget');"
-                "if(!w) return 'gone';"
-                "if(!w.shadowRoot) return 'pending';"
-                "const c=w.shadowRoot.querySelector('.captcha');"
-                "if(!c) return 'gone';"
-                "const st=c.getAttribute('data-state');"
-                "if(st==='done') return 'done';"
-                "if(st==='error') return 'error';"
-                "return 'pending';"
-            )
-
-        def _wait_finished(driver):
-            st = _cap_finished(driver)
-            return st if st in ("done", "error", "gone") else False
-
-        try:
-            state = WebDriverWait(ctx.driver, 60).until(_wait_finished)
-            if state == "error":
-                logger.error("   人机验证组件返回 error 状态")
-                return False
-            if state == "gone":
-                # 组件销毁可能是成功也可能是失败，交由 token 与业务状态判定
-                logger.warning("   人机验证组件已销毁，无法从组件状态判断结果")
-            else:
-                logger.info("   ✓ 人机验证组件已完成")
-        except TimeoutException:
-            logger.warning("   人机验证组件未报告完成，交由业务状态判定")
-
-        return True
-    except Exception as e:
-        logger.error(f"   人机验证异常: {e}")
-        return False
+    outcome = {"success": False, "already_done": False, "retryable": True, "msg": ""}
+    attempt = 0
+    while True:
+        outcome = _do_sign_in_once(ctx, points_before)
+        if outcome["success"]:
+            return outcome
+        if not outcome.get("retryable", False):
+            return outcome
+        if attempt >= max_retries:
+            return outcome
+        attempt += 1
+        logger.warning(f"🔁 签到未确认成功，开始第 {attempt}/{max_retries} 次重试")
+        time.sleep(3)
 
 
-def wait_sign_in_result(ctx: RuntimeContext) -> bool:
-    """等待签到结果
+def _do_sign_in_once(ctx: RuntimeContext, points_before: int = -1) -> dict:
+    """执行一次签到（适配新版：选择今日奖励 + Cap 人机验证）
 
-    成功信号（任一即可）：
-    1. 签到卡片 badge 不再是「去签到」（父组件 refresh 后变为「已完成」）
-    2. 签到弹窗标题变为「今日已签到」
-    3. 签到弹窗状态文案出现「已领取」
+    返回 dict：success / already_done / retryable / msg
     """
-    def _snapshot(driver):
-        return driver.execute_script(
-            "const out={};"
-            "const b=document.querySelector('button.daily-check-in-task .badge');"
-            "out.badge=b?b.innerText.trim():null;"
-            "const t=document.querySelector('.daily-check-in__title');"
-            "out.title=t?t.innerText.trim():null;"
-            "const s=document.querySelector('.daily-check-in__status');"
-            "out.status=s?s.innerText.trim():null;"
-            "const ts=[];"
-            "document.querySelectorAll('.toast-body,.toast,.alert,.b-toast,.notification,.el-message,.swal2-html-container')"
-            ".forEach(function(n){const x=(n.innerText||'').trim();if(x)ts.push(x);});"
-            "out.toast=ts.length?ts.join(' | '):null;"
-            "return out;"
-        ) or {}
-
-    def _done(driver):
-        snap = _snapshot(driver)
-        badge = snap.get("badge")
-        title = snap.get("title") or ""
-        status = snap.get("status") or ""
-        if badge and badge != "去签到":
-            return True
-        if "今日已签到" in title:
-            return True
-        if "已领取" in status:
-            return True
-        return False
-
-    try:
-        # Cap 求解本身可能耗时较久，此处独立放宽到 60 秒，避免过早判失败
-        WebDriverWait(ctx.driver, 60).until(_done)
-        return True
-    except TimeoutException:
-        try:
-            logger.error(f"   签到状态快照: {_snapshot(ctx.driver)}")
-        except Exception:
-            pass
-        return False
-
-
-def do_sign_in(ctx: RuntimeContext) -> bool:
-    """执行签到（适配新版：选择今日奖励 + Cap 人机验证）"""
+    outcome = {"success": False, "already_done": False, "retryable": True, "msg": ""}
     try:
         logger.info("=" * 60)
-        logger.info("🌐 访问赚取积分页: https://app.rainyun.com/account/reward/earn")
-        ctx.driver.get("https://app.rainyun.com/account/reward/earn")
+        logger.info(f"🌐 访问赚取积分页: {URL_EARN}")
+        ctx.driver.get(URL_EARN)
         ctx.driver.implicitly_wait(5)
 
         logger.info(f"   当前页面URL: {ctx.driver.current_url}")
         logger.info(f"   当前页面标题: {ctx.driver.title}")
+
+        # 注入签到接口抓取钩子（页面加载后注入，避免刷新丢失）
+        _inject_reward_hook(ctx.driver)
 
         # 查找每日签到卡片按钮
         logger.info("🔍 查找每日签到按钮...")
@@ -1633,90 +2160,155 @@ def do_sign_in(ctx: RuntimeContext) -> bool:
             )
             badge = sign_btn.find_element(By.CSS_SELECTOR, ".badge")
             status_text = badge.text.strip()
+            kind = classify_checkin_button(status_text)
 
-            logger.info(f"📌 签到状态: {status_text}")
+            logger.info(f"📌 签到状态: [{status_text}] -> 判定: {kind}")
 
-            if status_text != "去签到":
-                logger.info(f"📌 {status_text}，无需重复签到")
-                return True
+            # 文案为空/无法识别时不得当作已签到：否则未领取会被永久掩盖且不再重试
+            if kind in ("empty", "unknown"):
+                logger.error(f"❌ 签到入口文案无法识别（{kind}），不判定为成功")
+                outcome["msg"] = "签到按钮文本为空" if kind == "empty" else "签到按钮文案无法识别"
+                return outcome
+
+            # 需绑定/实名等账号侧条件未满足：点击只会弹提示，无法通过签到解决
+            if kind == "blocked":
+                logger.error(f"❌ 签到入口显示「{status_text}」，需先完成绑定或实名认证")
+                outcome["msg"] = f"账号状态为「{status_text}」，需先完成绑定或实名认证"
+                outcome["retryable"] = False
+                return outcome
+
+            if kind == "done":
+                logger.info(f"📌 {status_text}，今日已签到")
+                outcome.update(success=True, already_done=True, msg="今日已签到")
+                return outcome
 
             logger.info("🎯 点击每日签到，打开奖励选择弹窗")
             ctx.driver.execute_script("arguments[0].scrollIntoView({block:'center'});", sign_btn)
             sign_btn.click()
 
-            # 选择今日奖励：500 积分
+            # 选择今日奖励：优先 500 积分，匹配不到则回退首个可用奖励，
+            # 避免站点调整文案或档位后直接超时失败
             logger.info("⏳ 等待奖励选择弹窗...")
-            reward_btn = ctx.wait.until(EC.element_to_be_clickable(
-                (By.XPATH, "//button[contains(@class,'daily-check-in__reward')][contains(., '500 积分')]")
-            ))
-            logger.info("🎁 选择奖励: 500 积分")
+            reward_btn, reward_matched = pick_reward_button(ctx)
+            if reward_btn is None:
+                logger.error("❌ 签到弹窗里没有可用的奖励按钮")
+                outcome["msg"] = "签到弹窗里没有可用的奖励按钮"
+                return outcome
+            logger.info(f"🎁 选择奖励: {SIGNIN_REWARD_TEXT if reward_matched else '回退首个可用档位'}")
             reward_btn.click()
 
             # 处理 Cap 人机验证
             logger.info("⚠️  触发人机验证")
             if not solve_cap_captcha(ctx):
                 logger.error("❌ 人机验证失败")
-                return False
+                outcome["msg"] = "人机验证失败"
+                return outcome
 
             # 等待签到结果
             logger.info("⏳ 等待签到结果...")
-            if not wait_sign_in_result(ctx):
-                logger.error("❌ 签到结果确认失败（状态未变更）")
-                return False
+            result = wait_sign_in_result(ctx, points_before)
+            if result["state"] in ("success", "already"):
+                if result["state"] == "already":
+                    outcome["already_done"] = True
+                    logger.info(f"✅ 今日已签到（{result['reason']}）")
+                else:
+                    logger.info(f"✅ 签到奖励领取成功（{result['reason']}）")
+                outcome["success"] = True
+                outcome["msg"] = result["reason"]
+                return outcome
 
-            logger.info("✅ 签到奖励领取成功")
-            return True
+            # 以下为失败分支，输出取证信息便于定位
+            logger.error(f"❌ 签到结果确认失败（{result['reason'] or '状态未变更'}）")
+            if result["state"] == "blocked":
+                outcome["msg"] = f"签到前需完成前置条件: {result['reason']}"
+                outcome["retryable"] = False
+            elif result["state"] == "rejected":
+                # 服务端明确拒绝发放（今日奖励已被领取），结论不会再变，重试无意义
+                outcome["msg"] = f"服务端拒绝发放: {result['reason']}"
+                outcome["retryable"] = False
+            elif result["state"] == "ip_limited":
+                # 服务端按出口 IP 限制，同一网络重试不会成功
+                outcome["msg"] = f"当前网络受限: {result['reason']}"
+                outcome["retryable"] = False
+            else:
+                outcome["msg"] = f"签到未确认生效（{result['reason'] or '状态未变更'}）"
+
+            # 输出签到接口请求/响应，定位领取是否真正发出及服务端返回
+            _log_reward_requests(ctx.driver)
+            _log_cap_events(ctx.driver)
+            return outcome
 
         except TimeoutException:
             logger.error("❌ 签到元素定位超时（页面结构可能再次变化）")
-            return False
+            outcome["msg"] = "签到元素定位超时"
+            return outcome
 
     except Exception as e:
         logger.error(f"❌ 签到异常: {e}", exc_info=True)
-        return False
-
-def get_user_points_by_local(ctx: RuntimeContext) -> int:
-    # 获取当前积分
-    try:
-
-        logger.info("=" * 60)
-        logger.info("🌐 访问赚取积分页: https://app.rainyun.com/account/reward/earn")
-        ctx.driver.get("https://app.rainyun.com/account/reward/earn")
-        ctx.driver.implicitly_wait(5)
-
-        logger.info(f"   当前页面URL: {ctx.driver.current_url}")
-        logger.info(f"   当前页面标题: {ctx.driver.title}")
-
-        # 新页面结构：积分 h3 文本形如 "43,284 分  提现¥"
-        # 仅按 contains(., '分') 会命中「积分」等纯标题（无数字）；
-        # translate 将数字统一映射为 0，再判断是否含 0，即可筛出含数字的积分节点
-        import re
-        points_elem = ctx.wait.until(EC.presence_of_element_located(
-            (By.XPATH, "//h3[contains(., '分') and contains(translate(., '0123456789', '0000000000'), '0')]")
-        ))
-        # 积分数字由接口返回后渲染，元素出现时文本可能仍是空串，等文本真正含数字再取值
-        ctx.wait.until(lambda d: re.findall(r'\d+', points_elem.text))
-        current_points = int(''.join(re.findall(r'\d+', points_elem.text)))
-        logger.info(f"💰 当前积分: {current_points} （约 {current_points/ctx.config['points_to_cny_rate']:.2f} 元）")
-        return current_points
-    except Exception as e:
-        logger.warning(f"⚠️  积分获取失败: {e}")
-        return 0
+        outcome["msg"] = f"签到异常: {str(e)[:50]}"
+        return outcome
 
 
+def query_points(ctx: RuntimeContext, api: Optional[RainyunAPI], *, after: bool = False, previous: int = 0, already_done: bool = False) -> int:
+    """流程族 · 积分查询路由：signin_getpoints_by_api 决定走 API 或页面识别
 
-def execute_auto_renew(account: Account, config: dict) -> str:
+    API / 本地的选择属于流程决策；after=True 表示签到后查询，
+    API 模式先延时 60 秒等待后台缓存刷新（今日已签到则无新发放，跳过延时）；
+    previous 为签到前积分，用于计算本次获得。
     """
-    执行自动续费
+    config = ctx.config
+    rate = config.get("points_to_cny_rate") or 2000
+    phase = "签到后" if after else "签到前"
+
+    if config["signin_getpoints_by_api"]:
+        if api is None:
+            logger.warning("⚠️  已开启 API 查积分但未配置 API Key，积分将显示为 0")
+            return 0
+        try:
+            if after and not already_done:
+                logger.info("⏳ 签到完成后延时 1 分钟 等待后台服务器缓存更新！")
+                time.sleep(60)
+            logger.info(f"🔍 正在获取{phase}积分...")
+            points = api.get_user_points()
+            if after:
+                logger.info(f"💰 当前积分: {points} (本次获得 {points - previous} 分)")
+                logger.info(f"💵 约合人民币: {points / rate:.2f} 元")
+            else:
+                logger.info(f"💰 {phase}积分: {points} （约 {points / rate:.2f} 元）")
+            return points
+        except Exception as e:
+            logger.warning(f"⚠️  获取{phase}积分失败: {e}")
+            return 0
+
+    logger.info(f"🔍 正在获取{phase}积分...")
+    return read_points_page(ctx, navigate=True)
+
+
+def execute_auto_renew(account: Account, config: dict,
+                       api: RainyunAPI = None, ctx: RuntimeContext = None) -> str:
+    """流程族 · 续费流程：按配置选定通道路由，委托对应管理器检查并续费
+
+    通道由 renew_channel 显式指定（api / browser），不做静默择优；
+    api 通道缺 API Key 时回退浏览器通道，并明确提示该通道暂未实现。
 
     Returns:
         续费结果摘要
     """
     logger.info("=" * 60)
     logger.info("🔄 开始执行自动续费检查")
+
+    channel = str(config.get("renew_channel", "api")).strip().lower()
+    if channel not in ("api", "browser"):
+        logger.warning(f"⚠️  未知续费通道 {channel}，按 api 处理")
+        channel = "api"
+
     try:
-        api = RainyunAPI(account.api_key, config)
-        manager = ServerManager(api, config, account.renew_blacklist)
+        if channel == "api" and api is not None:
+            manager = ServerManager(api, config, account.renew_blacklist)
+        else:
+            if channel == "api":
+                logger.warning("⚠️  续费通道为 api 但未配置 API Key，回退到浏览器续费通道")
+            manager = BrowserServerManager(ctx, config, account.renew_blacklist)
 
         result = manager.check_and_renew()
         report = manager.generate_report(result)
@@ -1731,265 +2323,160 @@ def execute_auto_renew(account: Account, config: dict) -> str:
             summary_lines.extend(result["msg"].splitlines())
         return "\n".join(summary_lines)
 
+    except NotImplementedError as e:
+        # 浏览器通道为预留实现，属预期未完成状态，无需打印堆栈
+        logger.warning(f"⚠️  {e}")
+        return f"跳过续费: {e}"
+
     except Exception as e:
         logger.error(f"❌ 自动续费失败: {e}", exc_info=True)
         return f"续费失败: {str(e)}"
 
 
-def sign_in_rainyun(account: Account, config: dict) -> AccountResult:
-    """
-    单账号签到流程
+def sign_in_rainyun(account: Account, config: dict, proxy_manager: Optional[ProxyPoolManager] = None) -> AccountResult:
+    """流程族 · 账号流程：解析代理 → 装配环境 → 登录 → 积分 → 签到 → 积分 → 续费 → 清理
+
+    失败策略：登录失败重试 1 次，仍失败则记录并跳过该账号；
+    使用代理时，失败后经重探针裁定节点死亡才换节点重试（最多 proxy_retry_per_account 次），
+    业务失败（密码错、验证码不过）不换节点；资源回收在每次尝试的 finally 中完成。
 
     Returns:
         账号执行结果
     """
     result = AccountResult(username=account.username)
-    driver = None
-    temp_dir = None
+    max_attempts = 1 + max(0, int(config.get("proxy_retry_per_account", 2)))
 
-    try:
-        logger.info(f"开始处理账号: {account.username}")
-        logger.info("=" * 80)
+    # 随机延时（流程策略：错峰执行，仅一次；换节点重试不重复延时）
+    delay_min = random.randint(0, config["max_delay"])
+    delay_sec = random.randint(0, 60)
+    logger.info(f"⏳ 随机延时 {delay_min} 分钟 {delay_sec} 秒")
+    time.sleep(delay_min * 60 + delay_sec)
 
-        # 随机延时
-        delay_min = random.randint(0, config["max_delay"])
-        delay_sec = random.randint(0, 60)
-        logger.info(f"⏳ 随机延时 {delay_min} 分钟 {delay_sec} 秒")
-        time.sleep(delay_min * 60 + delay_sec)
+    for attempt in range(1, max_attempts + 1):
+        driver = None
+        ctx = None
+        proxy = ""
+        login_failed = False
 
-        # 初始化组件
-        logger.info("🔧 初始化 ddddocr 验证码识别库")
-        ocr = ddddocr.DdddOcr(ocr=True, show_ad=False)
-        det = ddddocr.DdddOcr(det=True, show_ad=False)
-        logger.info("✅ ddddocr 初始化成功")
-
-        driver = init_selenium(config, account.username)
-        inject_stealth_js(driver, config)
-        wait = WebDriverWait(driver, config["timeout"])
-
-        # 创建临时目录
-        temp_dir = tempfile.mkdtemp(prefix="rainyun-")
-        logger.info(f"📁 临时目录: {temp_dir}")
-
-        # 构建上下文
-        ctx = RuntimeContext(
-            driver=driver,
-            wait=wait,
-            ocr=ocr,
-            det=det,
-            temp_dir=temp_dir,
-            config=config
-        )
-
-
-        # 执行登录（失败重试一次，规避偶发的渲染/网络抖动）
-        result.login_success = do_login(ctx, account.username, account.password)
-        if not result.login_success:
-            logger.warning("⚠️  登录失败，准备重试一次...")
-            time.sleep(3)
-            result.login_success = do_login(ctx, account.username, account.password)
-        if not result.login_success:
-            result.error_msg = "登录失败"
-            logger.error("❌ 登录失败，跳过该账号")
-            return result
-
-        
-        if config['signin_getpoints_by_api']:
-            if account.api_key:
-                try:
-                    logger.info("🔍 正在获取签到前积分...")
-                    api = RainyunAPI(account.api_key, config)
-                    result.points_before = api.get_user_points()
-                    logger.info(f"💰 签到前积分: {result.points_before} （约 {result.points_before / config['points_to_cny_rate']:.2f} 元）")
-                except Exception as e:
-                    logger.warning(f"⚠️  获取初始积分失败: {e}")
-            else:
-                logger.warning("⚠️  已开启 API 查积分但未配置 API Key，积分将显示为 0")
-        else:
-            logger.info("🔍 正在获取签到前积分...")
-            result.points_before = get_user_points_by_local(ctx)
-
-        # 执行签到
-        result.sign_in_success = do_sign_in(ctx)
-        if not result.sign_in_success:
-            result.error_msg = "签到失败"
-            logger.error("❌ 签到失败")
-            return result
-
-        if config['signin_getpoints_by_api']:
-            if account.api_key:
-                try:
-                    logger.info(f"⏳ 签到完成后延时 1 分钟 等待后台服务器缓存更新！")
-                    time.sleep(60)
-                    logger.info("🔍 正在获取签到后积分...")
-                    api = RainyunAPI(account.api_key, config)
-                    result.points_after = api.get_user_points()
-                    result.points_earned = result.points_after - result.points_before
-                    logger.info(f"💰 当前积分: {result.points_after} (本次获得 {result.points_earned} 分)")
-                    logger.info(f"💵 约合人民币: {result.points_after / config['points_to_cny_rate']:.2f} 元")
-                except Exception as e:
-                    logger.warning(f"⚠️  获取最终积分失败: {e}")
-        else:
-            logger.info("🔍 正在获取签到后积分...")
-            result.points_after = get_user_points_by_local(ctx)
-            result.points_earned = result.points_after - result.points_before
-
-        # 执行自动续费（如果启用）
-        result.auto_renew_enabled = account.auto_renew
-        if account.auto_renew and account.api_key:
-            result.renew_summary = execute_auto_renew(account, config)
-        elif account.auto_renew and not account.api_key:
-            result.renew_summary = "未配置API Key，跳过续费"
-            logger.warning("⚠️  该账号已启用自动续费但未配置 API Key，跳过续费")
-
-        logger.info(f"✅ 账号 {account.username} 处理完成")
-        return result
-
-    except Exception as e:
-        result.error_msg = f"异常: {str(e)}"
-        logger.error(f"❌ 账号处理异常: {e}", exc_info=True)
-        return result
-
-    finally:
-        # 清理资源
-        if driver:
-            try:
-                driver.quit()
-                logger.info(f"🔒 浏览器已关闭")
-            except Exception as e:
-                logger.warning(f"⚠️  关闭浏览器失败: {e}")
-
-        if temp_dir:
-            try:
-                shutil.rmtree(temp_dir, ignore_errors=True)
-                logger.info(f"🗑️  临时文件已清理")
-            except Exception as e:
-                logger.warning(f"⚠️  清理临时文件失败: {e}")
-
-        logger.info("=" * 80)
-
-
-def generate_summary_report(results: List[AccountResult], config: dict) -> str:
-    """
-    生成汇总报告
-
-    Args:
-        results: 所有账号的执行结果
-        config: 配置字典
-
-    Returns:
-        汇总报告文本
-    """
-    lines = []
-    lines.append("=" * 60)
-    lines.append("📊 雨云签到任务执行报告")
-    lines.append("=" * 60)
-
-    # 统计信息
-    total = len(results)
-    success = sum(1 for r in results if r.is_success())
-    failed = total - success
-
-    lines.append(f"\n📈 总体统计:")
-    lines.append(f"  总账号数: {total}")
-    lines.append(f"  ✅ 成功: {success}")
-    lines.append(f"  ❌ 失败: {failed}")
-
-    # 积分统计
-    total_points_before = sum(r.points_before for r in results)
-    total_points_after = sum(r.points_after for r in results)
-    total_earned = sum(r.points_earned for r in results)
-
-    if total_points_after > 0:
-        lines.append(f"\n💰 积分统计:")
-        lines.append(f"  签到前总积分: {total_points_before}")
-        lines.append(f"  签到后总积分: {total_points_after}")
-        lines.append(f"  本次获得: {total_earned} 分")
-        lines.append(f"  约合人民币: {total_points_after / config['points_to_cny_rate']:.2f} 元")
-
-    # 各账号详情
-    lines.append(f"\n📋 各账号详情:")
-    lines.append("-" * 60)
-
-    for idx, result in enumerate(results, 1):
-        lines.append(f"\n【账号 {idx}】 {result.username}")
-
-        if result.is_success():
-            lines.append(f"  状态: ✅ 成功")
-            if result.points_after > 0:
-                lines.append(f"  积分: {result.points_before} → {result.points_after} (+{result.points_earned})")
-            if result.auto_renew_enabled:
-                lines.append(f"  自动续费: ✅ 已启用")
-                if result.renew_summary:
-                    for line in result.renew_summary.splitlines():
-                        lines.append(f"    {line}")
-            else:
-                lines.append(f"  自动续费: ⏭️  未启用")
-        else:
-            lines.append(f"  状态: ❌ 失败")
-            lines.append(f"  原因: {result.error_msg}")
-
-    lines.append("\n" + "=" * 20)
-    lines.append(f"📅 执行时间: {time.strftime('%Y-%m-%d %H:%M:%S')}")
-    lines.append("=" * 20)
-
-    return "\n".join(lines)
-
-
-def send_notification(title: str, content: str):
-    """
-    发送通知（可扩展对接青龙面板通知）
-
-    Args:
-        title: 通知标题
-        content: 通知内容
-    """
-    try:
-        # QLAPI 由青龙面板运行环境注入，无需在本文件中定义或导入；
-        # 非青龙环境（如本地直接运行）下会抛 NameError，由外层 except 兜底为仅打印日志。
         try:
-            print(QLAPI.notify(title, content))
-            logger.info("✅ 通知已发送（青龙面板notify）")
-            return
-        except ImportError:
-            pass
+            attempt_tag = f"（第 {attempt}/{max_attempts} 次尝试）" if attempt > 1 else ""
+            logger.info(f"开始处理账号: {account.username}{attempt_tag}")
+            logger.info("=" * 80)
 
-        # 导入青龙面板的notify模块失败，本地输出日志
-        logger.info("=" * 60)
-        logger.info("📬 执行结果通知:")
-        logger.info("-" * 60)
-        logger.info(content)
-        logger.info("=" * 60)
-        logger.info("💡 提示: 如需推送通知，请在青龙面板配置通知渠道")
+            # 续费意向在流程开头即记录，避免中途异常导致报告误显示「未启用」
+            result.auto_renew_enabled = account.auto_renew
 
-    except Exception as e:
-        logger.warning(f"⚠️  发送通知失败: {e}")
+            # 代理解析（环境族）：账号级三态 → 全局开关 → 固定链接 / 节点池策略
+            if proxy_manager:
+                proxy, proxy_desc = proxy_manager.acquire(account)
+                result.proxy_used = proxy or (f"直连（{proxy_desc}）" if proxy_desc else "直连")
+            else:
+                result.proxy_used = "直连"
+
+            # 环境装配：浏览器档案 → driver → 清理 cdc_ → 运行上下文
+            profile = select_browser_profile(proxy)
+            driver = init_selenium(profile)
+            clean_cdc_markers(driver)
+            ctx = build_runtime_context(config, driver)
+
+            # 执行登录（失败重试一次，规避偶发的渲染/网络抖动）
+            result.login_success = do_login(ctx, account.username, account.password)
+            if not result.login_success:
+                logger.warning("⚠️  登录失败，准备重试一次...")
+                time.sleep(3)
+                result.login_success = do_login(ctx, account.username, account.password)
+            if not result.login_success:
+                result.error_msg = "登录失败"
+                login_failed = True
+            else:
+                # 账号级环境：API 客户端（积分查询 / 自动续费共用，仅按需创建，与浏览器同代理出口）
+                api = None
+                if account.api_key and (config["signin_getpoints_by_api"] or account.auto_renew):
+                    api = RainyunAPI(account.api_key, config, proxy)
+
+                # 签到前积分（API / 页面识别路由属流程决策）
+                result.points_before = query_points(ctx, api)
+
+                # 执行签到（失败重试由 signin_max_retries 控制，只重试结果不确定的情况）
+                sign_outcome = do_sign_in(ctx, result.points_before, config.get("signin_max_retries", 1))
+                result.sign_in_success = sign_outcome["success"]
+                result.already_done = sign_outcome["already_done"]
+                if result.sign_in_success:
+                    # 签到后积分（API 模式先延时等待缓存刷新；今日已签到则无新发放，跳过延时）
+                    result.points_after = query_points(
+                        ctx, api, after=True, previous=result.points_before, already_done=result.already_done
+                    )
+                    # 积分读取失败时对应字段为 0，直接相减会得到巨额负数，故两侧都有效才计算
+                    result.points_earned = (
+                        result.points_after - result.points_before
+                        if result.points_after > 0 and result.points_before > 0 else 0
+                    )
+                else:
+                    # 签到失败不中断账号流程：续费只依赖 API 与积分余额，与签到结果无关，
+                    # 服务器到期照样停机，此时更需要续费保命
+                    result.error_msg = sign_outcome["msg"] or "签到失败"
+                    logger.error(f"❌ 签到失败: {result.error_msg}")
+
+                # 执行自动续费（如果启用；不受签到结果影响，通道路由交由功能族决定）
+                if account.auto_renew:
+                    result.renew_summary = execute_auto_renew(account, config, api=api, ctx=ctx)
+
+                logger.info(f"✅ 账号 {account.username} 处理完成")
+                return result
+
+        except Exception as e:
+            result.error_msg = f"异常: {str(e)}"
+            logger.error(f"❌ 账号处理异常: {e}", exc_info=True)
+
+        finally:
+            # 环境回收（异常路径同样执行，每次尝试独立回收）
+            if driver:
+                try:
+                    driver.quit()
+                    logger.info("🔒 浏览器已关闭")
+                except Exception as e:
+                    logger.warning(f"⚠️  关闭浏览器失败: {e}")
+
+            logger.info("=" * 80)
+
+        # 换节点裁定：仅当使用了代理且失败（登录失败/异常），重探针确认节点死亡才换；
+        # 签到等业务失败走确定路径提前返回，不会到达此处
+        if proxy and proxy_manager and attempt < max_attempts and proxy_manager.fail_and_rotate(proxy):
+            logger.warning(f"🔁 代理失效，换节点重试（{attempt}/{max_attempts}）")
+            continue
+
+        if login_failed:
+            logger.error("❌ 登录失败，跳过该账号")
+        return result
 
 
 def main():
-    """主函数"""
+    """流程族 · 总流程：准备环境 → 循环账号 → 汇总通知"""
     # 记录开始时间
     start_time = time.time()
 
     init_logger()
 
-    # 加载配置
+    # 加载配置（环境族）
     config = Config().config
 
-    # 解析账号
+    # 解析账号（环境族）
     accounts = parse_accounts(config)
+
+    # 代理环境（环境族）：节点池供给与取用策略，跨账号共享同一池状态
+    proxy_manager = ProxyPoolManager(config)
 
     # 存储所有账号的执行结果
     all_results: List[AccountResult] = []
 
     # 依次处理每个账号
     for idx, account in enumerate(accounts, 1):
-        logger.info(f"{'#'*80}")
+        logger.info("#" * 80)
         logger.info(f"第 {idx}/{len(accounts)} 个账号")
-        logger.info(f"{'#'*80}")
+        logger.info("#" * 80)
 
         try:
-            result = sign_in_rainyun(account, config)
+            result = sign_in_rainyun(account, config, proxy_manager)
             all_results.append(result)
         except Exception as e:
             logger.error(f"账号 {account.username} 处理失败: {e}")
@@ -2006,6 +2493,7 @@ def main():
             logger.info(f"⏳ 等待 {interval:.1f} 秒后处理下一个账号...")
             time.sleep(interval)
         logger.info("\n\n")
+
     # 计算总耗时
     elapsed_time = time.time() - start_time
     minutes = int(elapsed_time // 60)

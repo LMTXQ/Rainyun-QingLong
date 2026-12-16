@@ -21,6 +21,13 @@ cookies.json
 
 # 本地草稿
 README111.md
+可供参考项目
+
+# 运行日志（无扩展名）
+log
+
+# 本地备份目录
+_backup_*/
 
 # IDE
 .vscode/

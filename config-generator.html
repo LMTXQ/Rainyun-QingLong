@@ -12,57 +12,129 @@
 }
 *{box-sizing:border-box}
 body{margin:0;font-family:"Microsoft YaHei",-apple-system,"PingFang SC","Segoe UI",sans-serif;background:var(--bg);color:var(--text);line-height:1.6;}
-header{background:linear-gradient(135deg,var(--primary-dark),var(--primary));color:#fff;padding:22px 20px;}
-header h1{margin:0 0 6px;font-size:22px;}
-header p{margin:0;font-size:13px;opacity:.85;}
-main{max-width:900px;margin:0 auto;padding:20px 16px 60px;}
-section{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:18px;margin-bottom:18px;}
-h2{font-size:17px;margin:0 0 4px;display:flex;align-items:center;gap:8px;}
-.sub{color:var(--muted);font-size:12.5px;margin:0 0 14px;}
-.section-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:4px;}
+header{background:linear-gradient(135deg,var(--primary-dark),var(--primary));color:#fff;padding:20px;}
+header h1{margin:0 0 5px;font-size:21px;}
+header p{margin:0;font-size:12.5px;opacity:.85;}
+main{max-width:940px;margin:0 auto;padding:18px 16px 24px;}
+section{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin-bottom:16px;}
+h2{font-size:16px;margin:0;display:flex;align-items:center;gap:8px;}
+.sub{color:var(--muted);font-size:12.5px;margin:6px 0 12px;}
 button{cursor:pointer;border:none;border-radius:6px;font-size:13px;padding:7px 14px;background:var(--primary);color:#fff;transition:background .15s;}
 button:hover{background:var(--primary-dark);}
 button.ghost{background:#eef2ff;color:var(--primary);}
 button.ghost:hover{background:#e0e7ff;}
+button.mini{padding:5px 10px;font-size:12px;}
 button.danger{background:#fee2e2;color:var(--danger);padding:4px 10px;font-size:12px;}
 button.danger:hover{background:#fecaca;}
-input[type=text],input[type=password],textarea{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:#fff;color:var(--text);}
-input:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:var(--primary);}
-textarea{resize:vertical;font-family:Consolas,"Courier New",monospace;}
-.account-card{border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:12px;background:#fafbff;}
-.account-card .row{display:flex;gap:10px;margin-bottom:10px;flex-wrap:wrap;}
-.account-card .col{flex:1;min-width:180px;}
-.account-card label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px;}
+input[type=text],input[type=password],textarea,select{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:#fff;color:var(--text);font-family:inherit;}
+textarea.cfg-lines{min-height:62px;font-size:12px;}
+input:focus,textarea:focus,select:focus{outline:2px solid #bfdbfe;border-color:var(--primary);}
+textarea{resize:vertical;}
+textarea.mono{font-family:Consolas,"Courier New",monospace;}
+
+/* ===== 折叠面板（②③）===== */
+details.panel{background:var(--card);border:1px solid var(--border);border-radius:10px;margin-bottom:16px;}
+details.panel > summary{padding:14px 18px;font-size:16px;font-weight:bold;list-style:none;cursor:pointer;
+  display:flex;align-items:center;justify-content:space-between;gap:12px;user-select:none;}
+details.panel > summary::-webkit-details-marker{display:none;}
+details.panel > summary::before{content:"▶";font-size:10px;color:var(--muted);transition:transform .15s;flex:0 0 auto;}
+details.panel[open] > summary::before{transform:rotate(90deg);}
+.sum-left{flex:1;min-width:0;display:flex;align-items:center;gap:8px;}
+.sum-right{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:normal;color:var(--muted);flex:0 0 auto;}
+.panel-body{padding:0 18px 16px;}
+
+/* ===== 账号卡（可折叠）===== */
+details.account-card{border:1px solid var(--border);border-radius:8px;background:#fafbff;margin-bottom:10px;}
+details.account-card > summary{padding:10px 14px;font-size:13px;list-style:none;cursor:pointer;
+  display:flex;align-items:center;justify-content:space-between;gap:10px;user-select:none;}
+details.account-card > summary::-webkit-details-marker{display:none;}
+details.account-card > summary::before{content:"▶";font-size:9px;color:var(--muted);transition:transform .15s;flex:0 0 auto;}
+details.account-card[open] > summary::before{transform:rotate(90deg);}
+.acc-title{font-weight:bold;color:var(--primary-dark);flex:0 0 auto;}
+.acc-sub{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.card-body{padding:0 14px 14px;}
+.row{display:grid;grid-template-columns:repeat(12,1fr);gap:12px;margin-bottom:10px;}
+.row:last-child{margin-bottom:0;}
+.field label,.f-label{display:block;font-size:12.5px;font-weight:600;margin-bottom:4px;}
 .pw-wrap{position:relative;}
-.pw-wrap button{position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;color:var(--muted);padding:2px 6px;font-size:12px;}
+.pw-wrap input{padding-right:38px;}
+.pw-wrap button{position:absolute;right:4px;top:50%;transform:translateY(-50%);background:none;color:var(--muted);padding:2px 8px;font-size:12px;}
 .pw-wrap button:hover{color:var(--primary);background:none;}
-.chk-line{display:flex;align-items:center;gap:16px;padding:4px 0;}
-.chk-line label{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);margin:0;cursor:pointer;}
-.card-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;}
-.card-head .title{font-weight:bold;font-size:13px;color:var(--primary-dark);}
-details{border:1px solid var(--border);border-radius:8px;margin-bottom:10px;background:#fff;}
-details summary{cursor:pointer;padding:10px 14px;font-weight:bold;font-size:14px;user-select:none;list-style:none;display:flex;align-items:center;gap:6px;}
-details summary::before{content:"▶";font-size:11px;transition:transform .15s;color:var(--muted);}
-details[open] summary::before{transform:rotate(90deg);}
-details .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;padding:4px 14px 14px;}
-.field label{display:block;font-size:12.5px;margin-bottom:4px;font-weight:600;}
-.field .desc{font-size:11.5px;color:var(--muted);margin-top:3px;min-height:16px;}
-.field .tag{font-size:10.5px;color:var(--muted);background:#f3f4f6;border-radius:4px;padding:1px 6px;margin-left:4px;font-weight:normal;}
-.badge-def{color:#9ca3af;}
-.mode-bar{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:10px;}
-.mode-bar label{display:flex;align-items:center;gap:5px;font-size:13px;cursor:pointer;}
-#output{min-height:200px;background:var(--code-bg);color:#e2e8f0;border:none;font-size:12.5px;line-height:1.5;}
-#warn-box{margin-top:8px;font-size:12.5px;display:none;border-radius:6px;padding:8px 12px;}
-#warn-box.err{display:block;background:#fee2e2;color:var(--danger);}
-#warn-box.tip{display:block;background:#fef3c7;color:#92400e;}
-.import-area{margin-top:16px;border-top:1px dashed var(--border);padding-top:14px;}
-.import-area h3{font-size:14px;margin:0 0 8px;}
-#import-area{min-height:90px;}
-.actions{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap;}
+.acc-warn{font-size:12px;color:var(--danger);margin-top:5px;display:none;}
+.acc-warn.show{display:block;}
+
+/* ===== 开关 ===== */
+.switch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;
+  padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:#fff;margin:0;
+  font-size:13px;font-weight:600;}
+.switch{appearance:none;-webkit-appearance:none;width:42px;height:23px;border-radius:12px;background:#d1d5db;
+  position:relative;cursor:pointer;flex:0 0 auto;transition:background .18s;margin:0;border:none;}
+.switch::after{content:"";position:absolute;top:2.5px;left:2.5px;width:18px;height:18px;border-radius:50%;
+  background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:left .18s;}
+.switch:checked{background:var(--primary);}
+.switch:checked::after{left:21.5px;}
+.field label.switch-row{display:flex;align-items:center;justify-content:space-between;
+  gap:12px;margin-bottom:0;}
+.switch-row .f-title{font-size:13px;font-weight:600;}
+
+/* ===== 分组 / 字段 12 栅格 ===== */
+details.group{border:1px solid var(--border);border-radius:8px;margin-bottom:10px;background:#fff;}
+details.group > summary{cursor:pointer;padding:10px 14px;font-weight:bold;font-size:14px;user-select:none;
+  list-style:none;display:flex;align-items:center;gap:7px;}
+details.group > summary::-webkit-details-marker{display:none;}
+details.group > summary::before{content:"▶";font-size:10px;transition:transform .15s;color:var(--muted);}
+details.group[open] > summary::before{transform:rotate(90deg);}
+details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px 16px;
+  padding:2px 14px 16px;align-items:start;}
+.subgroup{grid-column:1/-1;}
+.subgroup-title{font-size:12px;font-weight:700;color:var(--muted);letter-spacing:.4px;
+  border-left:3px solid var(--primary);padding-left:8px;margin:4px 0 10px;}
+.subgrid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px 16px;align-items:start;}
+.field{min-width:0;grid-column:span 12;}
+.field.s4{grid-column:span 4;}
+.field.s6{grid-column:span 6;}
+.field.s12{grid-column:span 12;}
+.field .desc{font-size:11.5px;color:var(--muted);margin-top:4px;line-height:1.5;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
+.field.invalid input,.field.invalid select{border-color:var(--danger);background:#fff5f5;}
+.field .err-tip{font-size:11.5px;color:var(--danger);margin-top:3px;display:none;}
+.field.invalid .err-tip{display:block;}
+
+/* ===== 输出吸底面板 ===== */
+.out-panel{position:sticky;bottom:0;z-index:30;background:var(--card);
+  border:1px solid var(--border);border-top:3px solid var(--primary);border-radius:10px 10px 0 0;
+  box-shadow:0 -6px 20px rgba(15,23,42,.13);padding:0;margin-bottom:0;}
+.out-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px;}
+.out-head h2{font-size:15px;}
+.out-head .spacer{flex:1;}
+.mode-bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap;}
+.mode-bar label{display:flex;align-items:center;gap:5px;font-size:12.5px;cursor:pointer;margin:0;}
+#panel-toggle{background:#f1f5f9;color:#334155;padding:4px 10px;font-size:12px;}
+#panel-toggle:hover{background:#e2e8f0;}
+.out-body{padding:0 16px 10px;}
+#output{min-height:118px;height:118px;background:var(--code-bg);color:#e2e8f0;border:none;font-size:12.5px;line-height:1.5;}
+.out-actions{display:flex;gap:10px;padding:0 16px 12px;flex-wrap:wrap;}
+.out-panel.collapsed .out-body,.out-panel.collapsed .out-actions{display:none;}
+
+/* ===== 提示条 ===== */
+#warn-box{margin:0 16px 10px;font-size:12.5px;display:none;border-radius:6px;padding:8px 12px;line-height:1.7;}
+#warn-box.show{display:block;}
+#warn-box.err{background:#fee2e2;color:#991b1b;}
+#warn-box.tip{background:#fef3c7;color:#92400e;}
+#warn-box.ok{background:#dcfce7;color:#166534;}
+#warn-box ul{margin:0;padding-left:18px;}
+#warn-box li{margin:1px 0;}
+
+/* ===== 导入区 ===== */
+#import-area{min-height:76px;}
+.actions{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap;align-items:center;}
 .hint{background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 14px;font-size:12.5px;color:#1e3a8a;margin-top:12px;}
 .hint code{background:#dbeafe;padding:1px 5px;border-radius:4px;font-size:12px;}
-footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
-@media (max-width:600px){ .account-card .col{min-width:100%;} }
+@media (max-width:760px){
+  .row{grid-template-columns:1fr;}
+  details.group > .grid,.subgrid{grid-template-columns:1fr;}
+  .field,.field.s4,.field.s6,.field.s12{grid-column:1/-1;}
+}
 </style>
 </head>
 <body>
@@ -72,61 +144,79 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
 </header>
 
 <main>
-  <!-- 导入 -->
-  <section style="border-color:#bfdbfe;background:#f8faff;">
-    <h2>⤵ 导入已有配置（可选）</h2>
-    <p class="sub">支持：新版 <code>RAINYUN_CONFIG</code>（含 accounts）、旧版 <code>RAINYUN_CONFIG</code>（纯配置）、旧版 <code>RAINYUN_ACCOUNT</code> 数组、本工具保存的 .json 文件。粘贴文本或选择文件后点「导入」。</p>
-    <textarea id="import-area" spellcheck="false" placeholder='粘贴 JSON：如 {"accounts":[["账号","密码","true","apikey"]]} 或旧版 [["账号","密码"]]'></textarea>
-    <div class="actions" style="margin-top:8px">
+  <!-- ① 导入 -->
+  <section>
+    <h2>① 导入已有配置（可选）</h2>
+    <p class="sub">支持：新版 <code>RAINYUN_CONFIG</code>（含 accounts）、旧版 <code>RAINYUN_CONFIG</code>（纯配置）、旧版 <code>RAINYUN_ACCOUNT</code> 数组、本工具保存的 .json 文件。</p>
+    <textarea id="import-area" class="mono" spellcheck="false" placeholder='粘贴 JSON：如 {"accounts":[["账号","密码","true","apikey"]]} 或旧版 [["账号","密码"]]'></textarea>
+    <div class="actions">
       <button class="ghost" id="import-btn">⤵ 导入并填充表单</button>
       <button class="ghost" id="file-btn">📁 选择 .json 文件</button>
       <input type="file" id="file-input" accept=".json,.txt" style="display:none">
-      <label style="font-size:13px;color:var(--muted);display:flex;align-items:center;gap:5px;margin-left:6px">
+      <label style="font-size:13px;color:var(--muted);display:flex;align-items:center;gap:5px">
         <input type="checkbox" id="append-mode"> 追加到现有账号（不勾选则替换）
       </label>
     </div>
-  </section>
-
-  <!-- 账号配置 -->
-  <section>
-    <div class="section-head">
-      <h2>① 账号配置（accounts）</h2>
-      <button id="add-account">+ 添加账号</button>
-    </div>
-    <p class="sub">每个账号：[账号, 密码, 自动续费, API Key, 续费黑名单]，后三项可选。API Key 用于积分查询与自动续费。</p>
-    <div id="account-list"></div>
-    <div id="account-empty-tip" class="sub" style="color:var(--warn);">尚未添加账号，点击右上角「+ 添加账号」开始。</div>
-  </section>
-
-  <!-- 全局配置 -->
-  <section>
-    <h2>② 全局配置（可选）</h2>
-    <p class="sub">留空表示使用默认值。「精简模式」下只导出与默认值不同的字段。</p>
-    <div id="config-groups"></div>
-  </section>
-
-  <!-- 输出 -->
-  <section>
-    <h2>③ 生成结果</h2>
-    <div class="mode-bar">
-      <label><input type="radio" name="mode" value="smart" checked> 精简（仅非默认值）</label>
-      <label><input type="radio" name="mode" value="full"> 完整（所有字段）</label>
-      <span style="flex:1"></span>
-      <button id="copy-btn">📋 复制</button>
-    </div>
-    <textarea id="output" readonly spellcheck="false" placeholder="生成结果将实时显示在这里……"></textarea>
-    <div id="warn-box"></div>
-    <div class="actions">
-      <button class="ghost" id="download-btn">⬇ 保存为 .json 文件</button>
-      <button class="ghost" id="reset-btn">🗑 清空全部</button>
-    </div>
     <div class="hint">
-      使用方法：复制生成结果，在青龙面板「环境变量」中新建 <code>RAINYUN_CONFIG</code> 并粘贴为值即可。
+      使用方法：复制下方生成结果，在青龙面板「环境变量」中新建 <code>RAINYUN_CONFIG</code> 并粘贴为值即可。
       脚本仅读取 <code>RAINYUN_CONFIG</code>，旧版独立变量 <code>RAINYUN_ACCOUNT</code> 已不再支持。
     </div>
   </section>
 
-  <footer>数据仅在本浏览器内处理与保存（localStorage），不会上传到任何服务器。</footer>
+  <!-- ② 账号配置 -->
+  <details class="panel" id="panel-accounts" open>
+    <summary>
+      <span class="sum-left">② 账号配置（accounts）</span>
+      <span class="sum-right">
+        <span id="acc-count">0 个账号</span>
+        <button id="add-account" data-no-toggle>+ 添加账号</button>
+      </span>
+    </summary>
+    <div class="panel-body">
+      <p class="sub">每个账号：[账号, 密码, 自动续费, API Key, 续费黑名单, 代理]，后四项可选。代理：空=跟随全局 / off=强制直连 / 代理串=该账号独立代理。</p>
+      <div id="account-list"></div>
+      <div id="account-empty-tip" class="sub" style="color:var(--warn);">尚未添加账号，点击右上角「+ 添加账号」开始。</div>
+    </div>
+  </details>
+
+  <!-- ③ 全局配置 -->
+  <details class="panel" id="panel-config" open>
+    <summary>
+      <span class="sum-left">③ 全局配置（可选）</span>
+      <span class="sum-right">
+        <span id="cfg-count">未改动</span>
+        <button class="ghost mini" id="toggle-all" data-no-toggle>全部展开</button>
+      </span>
+    </summary>
+    <div class="panel-body">
+      <p class="sub">留空表示使用默认值。「精简模式」下只导出与默认值不同的字段。</p>
+      <div id="config-groups"></div>
+    </div>
+  </details>
+
+  <!-- ④ 输出（吸底） -->
+  <section class="out-panel" id="out-panel">
+    <div class="out-head">
+      <h2>④ 生成结果</h2>
+      <div class="mode-bar">
+        <label><input type="radio" name="mode" value="smart" checked> 精简（仅非默认值）</label>
+        <label><input type="radio" name="mode" value="full"> 完整（所有字段）</label>
+      </div>
+      <span class="spacer"></span>
+      <button class="mini" id="copy-btn">📋 复制</button>
+      <button id="panel-toggle">收起</button>
+    </div>
+    <div id="warn-box"></div>
+    <div class="out-body">
+      <textarea id="output" class="mono" readonly spellcheck="false" placeholder="生成结果将实时显示在这里……"></textarea>
+    </div>
+    <div class="out-actions">
+      <button class="ghost" id="download-btn">⬇ 保存为 .json 文件</button>
+      <button class="ghost" id="reset-btn">🗑 清空全部</button>
+      <span style="flex:1"></span>
+      <span style="font-size:11.5px;color:var(--muted);align-self:center;">数据仅存于本浏览器 localStorage，不上传服务器</span>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -137,12 +227,6 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
   var DEFAULTS = {
     timeout: 20,
     max_delay: 5,
-    similarity_threshold: 0.4,
-    captcha_retry_limit: 10,
-    captcha_retry_timeout: 60,
-    download_max_retries: 3,
-    download_retry_delay: 2,
-    download_timeout: 10,
     api_base_url: "https://api.v2.rainyun.com",
     api_request_timeout: 10,
     api_max_retries: 3,
@@ -150,49 +234,71 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
     renew_days: 7,
     renew_threshold_days: 3,
     min_points_reserve: 5000,
+    renew_channel: "api",
     points_to_cny_rate: 2000,
     signin_getpoints_by_api: true,
-    clean_browser: true,
-    stealth_js_path: "../tools/stealth.min.js"
+    signin_max_retries: 1,
+    proxy_enabled: false,
+    proxy_url: "",
+    proxy_pool: [],
+    proxy_pool_api: "",
+    proxy_pick_strategy: "exclusive",
+    proxy_pick_max_tries: 5,
+    proxy_validate_timeout: 8,
+    proxy_max_response_time: 5,
+    proxy_retry_per_account: 2
   };
 
+  // 分组定义：fields 直接渲染；subs 渲染为分组内的小节；span 控制 12 栅格占位列数
   var GROUPS = [
-    { name: "🛠 基础", fields: [
-      { key: "timeout", label: "页面超时（秒）", type: "int", desc: "Selenium 等待页面元素的超时时间" },
-      { key: "max_delay", label: "最大随机延时（分钟）", type: "int", desc: "每个账号签到前的随机延时上限" },
-      { key: "similarity_threshold", label: "验证码相似度阈值", type: "float", desc: "低于该值判定识别失败并重试" },
-      { key: "clean_browser", label: "干净浏览器模式", type: "bool", desc: "开启=有头+Xvfb，可过 Cap 人机验证；关闭=无头+stealth 旧模式，Cap 大概率失败" }
+    { key: "basic", name: "🛠 基础", fields: [
+      { key: "timeout", label: "页面超时（秒）", type: "int", min: 1, span: 6, desc: "Selenium 等待页面元素的超时时间" },
+      { key: "max_delay", label: "最大随机延时（分钟）", type: "int", min: 0, span: 6, desc: "每个账号签到前的随机延时上限，另叠加 0–60 秒" }
     ]},
-    { name: "🤖 验证码", fields: [
-      { key: "captcha_retry_limit", label: "重试次数上限", type: "int", desc: "-1 表示无限重试" },
-      { key: "captcha_retry_timeout", label: "最大退避时长（秒）", type: "int", desc: "指数退避的等待上限" }
+    { key: "api", name: "🌐 API", fields: [
+      { key: "api_base_url", label: "API 地址", type: "str", span: 12, desc: "雨云 API 基础地址" },
+      { key: "api_request_timeout", label: "请求超时（秒）", type: "int", min: 1, span: 4, desc: "单次 API 请求超时" },
+      { key: "api_max_retries", label: "请求重试次数", type: "int", min: 0, span: 4, desc: "API 失败重试上限" },
+      { key: "api_retry_delay", label: "重试间隔（秒）", type: "int", min: 0, span: 4, desc: "两次重试之间的等待" }
     ]},
-    { name: "📥 图片下载", fields: [
-      { key: "download_max_retries", label: "下载重试次数", type: "int", desc: "" },
-      { key: "download_retry_delay", label: "重试间隔（秒）", type: "int", desc: "" },
-      { key: "download_timeout", label: "下载超时（秒）", type: "int", desc: "" }
+    { key: "renew", name: "💰 自动续费", fields: [
+      { key: "renew_channel", label: "续费通道", type: "select", options: ["api", "browser"], span: 6, desc: "api=开放 API（需 API Key）；browser=复用已登录页面（后端未实现，会跳过续费）" },
+      { key: "renew_days", label: "续费天数", type: "select", options: ["7", "30"],
+        optionLabels: { "7": "7 天", "30": "30 天" }, span: 6,
+        desc: "仅支持 7 天或 30 天（后端按接口 RenewPointPrice 的档位查询价格，其他值必然失败）" },
+      { key: "renew_threshold_days", label: "触发阈值（天）", type: "int", min: 0, span: 6, desc: "剩余天数 ≤ 该值时触发续费" },
+      { key: "min_points_reserve", label: "最低保留积分", type: "int", min: 0, span: 6, desc: "续费后积分不得低于该值" }
     ]},
-    { name: "🌐 API", fields: [
-      { key: "api_base_url", label: "API 地址", type: "str", desc: "雨云 API 基础地址" },
-      { key: "api_request_timeout", label: "请求超时（秒）", type: "int", desc: "" },
-      { key: "api_max_retries", label: "请求重试次数", type: "int", desc: "" },
-      { key: "api_retry_delay", label: "重试间隔（秒）", type: "int", desc: "" }
+    { key: "proxy", name: "🛡 代理", subs: [
+      { name: "总开关", fields: [
+        { key: "proxy_enabled", label: "启用代理", type: "bool", span: 12, desc: "全局总开关；关闭时走全局的账号全部直连（账号级 off / 独立代理不受影响）" }
+      ]},
+      { name: "固定代理（与节点池二选一）", fields: [
+        { key: "proxy_url", label: "固定代理链接", type: "str", span: 12, desc: "非空时全账号优先走它，节点池（静态列表/提取接口/本地文件）全部不生效，如 http://ip:port；探针失败自动直连兜底" }
+      ]},
+      { name: "节点池（固定代理为空时生效）", fields: [
+        { key: "proxy_pool", label: "节点池静态列表", type: "lines", span: 12, desc: "每行一个代理，如 http://ip:port；与提取接口/本地文件叠加供给，合并去重" },
+        { key: "proxy_pool_api", label: "提取接口 / 本地文件路径", type: "str", span: 12, desc: "http(s)://… = 提取接口动态补给（池不足时拉新节点）；其他值 = 本地 JSON 数组文件路径（每次取用重读，改文件即热更新）；可与上方静态列表同时使用" },
+        { key: "proxy_pick_strategy", label: "取用策略", type: "select", options: ["exclusive", "cache", "random"], span: 6, desc: "exclusive=一个 IP 本轮只用一次；cache=全局绑定第一个可用节点；random=每次取用随机换新" },
+        { key: "proxy_pick_max_tries", label: "单次取用尝试上限", type: "int", min: 1, span: 6, desc: "随机尝试的节点数上限，防全坏池死循环；耗尽时先走提取接口补给" }
+      ]},
+      { name: "探针与重试", fields: [
+        { key: "proxy_validate_timeout", label: "探针超时（秒）", type: "int", min: 1, span: 4, desc: "代理探针（访问雨云站点）超时；必须大于「响应上限」，否则慢节点先被超时打断，上限永远判不到" },
+        { key: "proxy_max_response_time", label: "探针响应上限（秒）", type: "int", min: 1, span: 4, desc: "状态 200 且耗时不超过该值才算可用" },
+        { key: "proxy_retry_per_account", label: "换节点重试次数", type: "int", min: 0, span: 4, desc: "失败且重探针确认代理失效时换节点重试上限（业务失败不换节点）" }
+      ]}
     ]},
-    { name: "💰 自动续费", fields: [
-      { key: "renew_days", label: "续费天数", type: "int", desc: "每次续费的天数" },
-      { key: "renew_threshold_days", label: "触发阈值（天）", type: "int", desc: "剩余天数 ≤ 该值时触发续费" },
-      { key: "min_points_reserve", label: "最低保留积分", type: "int", desc: "续费后积分不得低于该值" }
-    ]},
-    { name: "⚙️ 其他", fields: [
-      { key: "points_to_cny_rate", label: "积分兑人民币汇率", type: "int", desc: "多少积分 = 1 元，用于日志显示" },
-      { key: "signin_getpoints_by_api", label: "用 API 获取积分", type: "bool", desc: "开启后签到积分走 API 查询（需配置 API Key）" },
-      { key: "stealth_js_path", label: "反检测脚本路径", type: "str", desc: "stealth.min.js 相对主脚本的路径（仅关闭干净浏览器模式时生效）" }
+    { key: "other", name: "⚙️ 其他", fields: [
+      { key: "signin_max_retries", label: "签到重试次数", type: "int", min: 0, span: 6, desc: "仅对「无法确认领取结果」的失败重试；需绑定/实名、网络受限这类确定失败不重试" },
+      { key: "points_to_cny_rate", label: "积分兑人民币汇率", type: "int", min: 1, span: 6, desc: "多少积分 = 1 元，用于日志显示" },
+      { key: "signin_getpoints_by_api", label: "用 API 获取积分", type: "bool", span: 12, desc: "开启后签到积分走 API 查询（需配置 API Key，否则积分显示为 0）" }
     ]}
   ];
 
   var LS_KEY = "rainyun-config-generator-v1";
-  var accounts = [];   // {username, password, auto_renew, api_key, blacklist}
-  var configEls = {}; // key -> input element
+  var accounts = [];   // {username, password, auto_renew, api_key, blacklist, proxy}
+  var configEls = {};  // key -> input element
+  var fieldMeta = {};  // key -> field 定义
 
   // ===== 工具函数 =====
   function $(id) { return document.getElementById(id); }
@@ -209,62 +315,139 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
     return v === true || str(v).trim().toLowerCase() in { "true": 1, "1": 1, "yes": 1, "on": 1 };
   }
 
+  // 账号代理字段校验（对齐后端 normalize_proxy：仅支持 http/https，需带端口）
+  function proxyIssue(px) {
+    var t = str(px).trim();
+    if (!t || t.toLowerCase() === "off") return "";
+    if (t.indexOf("://") >= 0 && !/^https?:\/\//i.test(t)) {
+      return "仅支持 http/https 代理，后端会按「跟随全局」处理";
+    }
+    var rest = t.indexOf("://") >= 0 ? t.split("://")[1] : t;
+    rest = rest.split("/")[0];
+    var at = rest.lastIndexOf("@");
+    var hostPort = at >= 0 ? rest.slice(at + 1) : rest;
+    var idx = hostPort.lastIndexOf(":");
+    if (idx < 0) return "缺少端口，示例 http://ip:port";
+    if (!/^\d+$/.test(hostPort.slice(idx + 1))) return "端口不是数字，示例 http://ip:port";
+    return "";
+  }
+
   // ===== 账号渲染 =====
   function renderAccounts() {
     var box = $("account-list");
     box.innerHTML = "";
     $("account-empty-tip").style.display = accounts.length ? "none" : "block";
+    $("acc-count").textContent = accounts.length + " 个账号";
 
     accounts.forEach(function (a, i) {
-      var card = document.createElement("div");
-      card.className = "account-card";
-      card.innerHTML =
-        '<div class="card-head"><span class="title">账号 ' + (i + 1) + '</span>' +
-        '<button class="danger" data-action="remove" data-idx="' + i + '">✕ 删除</button></div>' +
-        '<div class="row">' +
-        '  <div class="col"><label>账号（必填）</label><input type="text" data-field="username" data-idx="' + i + '" placeholder="手机号 / 邮箱" value="' + esc(a.username) + '"></div>' +
-        '  <div class="col"><label>密码（必填）</label><div class="pw-wrap">' +
-        '    <input type="password" data-field="password" data-idx="' + i + '" placeholder="登录密码" value="' + esc(a.password) + '">' +
-        '    <button type="button" data-action="toggle-pw" data-idx="' + i + '">👁</button></div></div>' +
-        '</div>' +
-        '<div class="row">' +
-        '  <div class="col" style="flex:0 0 130px"><label>&nbsp;</label><div class="chk-line"><label>' +
-        '    <input type="checkbox" data-field="auto_renew" data-idx="' + i + '"' + (a.auto_renew ? " checked" : "") + '> 自动续费</label></div></div>' +
-        '  <div class="col"><label>API Key（续费 / 积分查询需要）</label><input type="text" data-field="api_key" data-idx="' + i + '" placeholder="雨云控制台获取，可留空" value="' + esc(a.api_key) + '"></div>' +
-        '</div>' +
-        '<div class="row" style="margin-bottom:0"><div class="col"><label>续费黑名单（服务器 ID，多个用 | 分隔）</label>' +
-        '  <input type="text" data-field="blacklist" data-idx="' + i + '" placeholder="如 9768|5432，留空表示不排除" value="' + esc(a.blacklist) + '"></div></div>';
-      box.appendChild(card);
+      var d = document.createElement("details");
+      d.className = "account-card";
+      d.setAttribute("open", "open");
+      d.setAttribute("data-acc-idx", i);
+      d.innerHTML =
+        '<summary>' +
+        '  <span class="acc-title">账号 ' + (i + 1) + '</span>' +
+        '  <span class="acc-sub">' + esc(a.username || "未填写账号") + '</span>' +
+        '  <span style="flex:1"></span>' +
+        '  <button class="danger" data-action="remove" data-idx="' + i + '" data-no-toggle>✕ 删除</button>' +
+        '</summary>' +
+        '<div class="card-body">' +
+        '  <div class="row">' +
+        '    <div class="field s6"><label for="acc-user-' + i + '">账号（必填）</label>' +
+        '      <input type="text" id="acc-user-' + i + '" data-field="username" data-idx="' + i + '" placeholder="手机号 / 邮箱" value="' + esc(a.username) + '"></div>' +
+        '    <div class="field s6"><label for="acc-pw-' + i + '">密码（必填）</label><div class="pw-wrap">' +
+        '      <input type="password" id="acc-pw-' + i + '" data-field="password" data-idx="' + i + '" placeholder="登录密码" value="' + esc(a.password) + '">' +
+        '      <button type="button" data-action="toggle-pw" data-idx="' + i + '">👁</button></div></div>' +
+        '  </div>' +
+        '  <div class="row">' +
+        '    <div class="field s12"><label class="switch-row">' +
+        '      <span class="f-title">自动续费</span>' +
+        '      <input type="checkbox" class="switch" id="acc-renew-' + i + '" data-field="auto_renew" data-idx="' + i + '"' + (a.auto_renew ? " checked" : "") + '>' +
+        '    </label></div>' +
+        '  </div>' +
+        '  <div class="row renew-only" data-renew-only="' + i + '"' + (a.auto_renew ? "" : " style='display:none'") + '>' +
+        '    <div class="field s6"><label for="acc-key-' + i + '">API Key（续费 / 积分查询需要）</label>' +
+        '      <input type="text" id="acc-key-' + i + '" data-field="api_key" data-idx="' + i + '" placeholder="雨云控制台获取，可留空" value="' + esc(a.api_key) + '"></div>' +
+        '    <div class="field s6"><label for="acc-bl-' + i + '">续费黑名单（服务器 ID，多个用 | 分隔）</label>' +
+        '      <input type="text" id="acc-bl-' + i + '" data-field="blacklist" data-idx="' + i + '" placeholder="如 9768|5432，留空表示不排除" value="' + esc(a.blacklist) + '"></div>' +
+        '  </div>' +
+        '  <div class="row">' +
+        '    <div class="field s12"><label for="acc-px-' + i + '">代理（空=跟随全局 / off=强制直连 / 代理串=该账号独立代理）</label>' +
+        '      <input type="text" id="acc-px-' + i + '" data-field="proxy" data-idx="' + i + '" placeholder="如 http://1.2.3.4:8080，留空跟随全局" value="' + esc(str(a.proxy)) + '">' +
+        '      <div class="acc-warn" data-acc-warn="' + i + '"></div></div>' +
+        '  </div>' +
+        '</div>';
+      box.appendChild(d);
     });
   }
 
   // ===== 全局配置渲染 =====
+  function fieldHtml(f) {
+    var def = DEFAULTS[f.key];
+    var id = "cfg-" + f.key;
+    var span = f.span || 12;
+    var h = "<div class='field s" + span + "' id='field-" + f.key + "'>";
+    if (f.type === "bool") {
+      h += "<label class='switch-row'>" +
+           "<span class='f-title'>" + esc(f.label) + "</span>" +
+           "<input type='checkbox' class='switch' id='" + id + "' data-config='" + f.key + "'" + (def ? " checked" : "") + ">" +
+           "</label>";
+    } else {
+      h += "<label for='" + id + "'>" + esc(f.label) + "</label>";
+      if (f.type === "select") {
+        h += "<select id='" + id + "' data-config='" + f.key + "'>" + f.options.map(function (o) {
+          var text = (f.optionLabels && f.optionLabels[o] !== undefined) ? f.optionLabels[o] : o;
+          return "<option value='" + esc(o) + "'" + (o === String(def) ? " selected" : "") + ">" + esc(text) + "</option>";
+        }).join("") + "</select>";
+      } else if (f.type === "lines") {
+        h += "<textarea id='" + id + "' data-config='" + f.key + "' class='cfg-lines mono' rows='3' placeholder='每行一个，如 http://ip:port'></textarea>";
+      } else {
+        h += "<input type='text' id='" + id + "' data-config='" + f.key + "' inputmode='" +
+             (f.type === "str" ? "text" : "numeric") + "' placeholder='" + esc(def) + "'>";
+      }
+    }
+    if (f.desc) h += "<div class='desc' title='" + esc(f.desc) + "'>" + esc(f.desc) + "</div>";
+    h += "<div class='err-tip'></div></div>";
+    return h;
+  }
+
   function renderConfig() {
     var wrap = $("config-groups");
     wrap.innerHTML = "";
     GROUPS.forEach(function (g) {
       var d = document.createElement("details");
+      d.className = "group";
+      d.setAttribute("open", "open");
+      d.setAttribute("data-group", g.key);
       var html = "<summary>" + esc(g.name) + "</summary><div class='grid'>";
-      g.fields.forEach(function (f) {
-        var def = DEFAULTS[f.key];
-        html += "<div class='field'><label>" + esc(f.label) +
-          ' <span class="tag badge-def">默认 ' + esc(def) + "</span></label>";
-        if (f.type === "bool") {
-          html += '<div class="chk-line"><label><input type="checkbox" data-config="' + f.key + '"' + (def ? " checked" : "") + "> " + esc(f.label) + "</label></div>";
-        } else {
-          html += '<input type="text" data-config="' + f.key + '" inputmode="' + (f.type === "str" ? "text" : "decimal") + '" placeholder="' + esc(def) + '">';
-        }
-        html += '<div class="desc">' + esc(f.desc) + "</div></div>";
-      });
+      if (g.subs) {
+        g.subs.forEach(function (s, si) {
+          // 代理分组：总开关之外的三块随总开关显隐
+          var dep = (g.key === "proxy" && si > 0) ? " data-proxy-dep" : "";
+          html += "<div class='subgroup'" + dep + "><div class='subgroup-title'>" + esc(s.name) + "</div><div class='subgrid'>";
+          s.fields.forEach(function (f) { fieldMeta[f.key] = f; html += fieldHtml(f); });
+          html += "</div></div>";
+        });
+      } else {
+        (g.fields || []).forEach(function (f) { fieldMeta[f.key] = f; html += fieldHtml(f); });
+      }
       html += "</div>";
       d.innerHTML = html;
       wrap.appendChild(d);
     });
     wrap.querySelectorAll("[data-config]").forEach(function (el) {
       configEls[el.getAttribute("data-config")] = el;
-      el.addEventListener("input", onGenerate);
-      el.addEventListener("change", onGenerate);
+      el.addEventListener("input", function () { syncProxyVisibility(); onGenerate(); });
+      el.addEventListener("change", function () { syncProxyVisibility(); onGenerate(); });
     });
+    syncProxyVisibility();
+  }
+
+  // 代理总开关关闭时，隐藏固定代理与节点池（数据仍保留在 configEls 中）
+  function syncProxyVisibility() {
+    var on = configEls["proxy_enabled"] ? configEls["proxy_enabled"].checked : false;
+    var deps = $("config-groups").querySelectorAll("[data-proxy-dep]");
+    for (var i = 0; i < deps.length; i++) deps[i].style.display = on ? "" : "none";
   }
 
   // ===== 生成 JSON =====
@@ -273,11 +456,103 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
     var raw = type === "bool" ? el.checked : el.value.trim();
     if (type !== "bool" && raw === "") return { isDefault: true, value: DEFAULTS[key] };
     var v;
-    if (type === "int") { v = parseInt(raw, 10); if (isNaN(v)) return { isDefault: true, value: DEFAULTS[key] }; }
+    if (type === "int") {
+      // 非整数或低于下限的输入不导出，回落默认值（与界面标红保持一致）
+      var meta = fieldMeta[key];
+      if (!/^-?\d+$/.test(raw)) return { isDefault: true, value: DEFAULTS[key] };
+      v = parseInt(raw, 10);
+      if (meta && typeof meta.min === "number" && v < meta.min) return { isDefault: true, value: DEFAULTS[key] };
+    }
     else if (type === "float") { v = parseFloat(raw); if (isNaN(v)) return { isDefault: true, value: DEFAULTS[key] }; }
     else if (type === "bool") { v = !!raw; }
+    else if (type === "select") {
+      // 下拉框的 value 恒为字符串，默认值是数字时需转回数字，保证导出的 JSON 类型正确
+      v = typeof DEFAULTS[key] === "number" ? parseInt(raw, 10) : raw;
+      if (typeof v === "number" && isNaN(v)) return { isDefault: true, value: DEFAULTS[key] };
+    }
+    else if (type === "lines") {
+      v = raw.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+      if (!v.length) return { isDefault: true, value: DEFAULTS[key] };
+    }
     else { v = raw; }
-    return { isDefault: type !== "bool" ? v === DEFAULTS[key] : v === DEFAULTS[key], value: v };
+    var isDefault = v === DEFAULTS[key] || (type === "lines" && JSON.stringify(v) === JSON.stringify(DEFAULTS[key]));
+    return { isDefault: isDefault, value: v };
+  }
+
+  // ===== 联动校验 =====
+  function validate() {
+    var issues = [];
+    var accIssues = {};
+
+    // 账号逐条校验
+    accounts.forEach(function (a, i) {
+      var msg = proxyIssue(a.proxy);
+      if (msg) accIssues[i] = msg;
+    });
+
+    // 数字字段非法值（留空=默认，不算错）
+    Object.keys(fieldMeta).forEach(function (key) {
+      var f = fieldMeta[key];
+      if (f.type !== "int") return;
+      var el = configEls[key];
+      var wrapEl = $("field-" + key);
+      if (!el || !wrapEl) return;
+      var raw = el.value.trim();
+      var bad = false;
+      var tip = "";
+      if (raw !== "") {
+        if (!/^-?\d+$/.test(raw)) { bad = true; tip = "请填写整数"; }
+        else if (parseInt(raw, 10) < f.min) { bad = true; tip = "不能小于 " + f.min; }
+      }
+      wrapEl.classList.toggle("invalid", bad);
+      var tipEl = wrapEl.querySelector(".err-tip");
+      if (tipEl) tipEl.textContent = tip;
+    });
+
+    function num(key) {
+      var r = readConfigValue(key, "int");
+      return r.value;
+    }
+    function txt(key) {
+      return str(configEls[key] ? configEls[key].value : "").trim();
+    }
+    function boolVal(key) {
+      return configEls[key] ? configEls[key].checked : DEFAULTS[key];
+    }
+
+    // 1. 探针超时必须大于响应上限
+    var vt = num("proxy_validate_timeout"), mt = num("proxy_max_response_time");
+    if (vt <= mt) {
+      issues.push("探针超时（" + vt + "s）必须大于探针响应上限（" + mt + "s），否则慢节点会先被超时打断，响应上限永远判不到");
+    }
+
+    // 2. 固定代理与节点池互斥
+    var fixed = txt("proxy_url");
+    var poolApi = txt("proxy_pool_api");
+    var poolList = (configEls["proxy_pool"] ? configEls["proxy_pool"].value : "").trim();
+    if (fixed && (poolList || poolApi)) {
+      issues.push("已填「固定代理链接」，节点池全部不生效（静态列表、提取接口、本地文件均被忽略，后端固定代理优先）");
+    }
+
+    // 3. browser 通道未实现
+    if (configEls["renew_channel"] && configEls["renew_channel"].value === "browser") {
+      issues.push("续费通道 browser 后端尚未实现，实际会跳过续费；如需续费请使用 api 并配置 API Key");
+    }
+
+    // 4. 代理关闭但填了固定代理/节点池
+    if (!boolVal("proxy_enabled") && (fixed || poolList || poolApi)) {
+      issues.push("「启用代理」处于关闭状态，固定代理与节点池均不生效（仅账号级独立代理仍可用）");
+    }
+
+    // 5. API 取积分但没有任何账号配 API Key
+    if (boolVal("signin_getpoints_by_api")) {
+      var hasKey = accounts.some(function (a) { return str(a.api_key).trim(); });
+      if (accounts.length && !hasKey) {
+        issues.push("已开启「用 API 获取积分」，但所有账号都没有 API Key，积分将显示为 0");
+      }
+    }
+
+    return { issues: issues, accIssues: accIssues };
   }
 
   function generate() {
@@ -292,8 +567,12 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
       if (!u || !p) { warns.push("账号 " + (i + 1) + " 的账号或密码为空，已跳过该账号"); return; }
       var item = [u, p, a.auto_renew ? "true" : "false"];
       var bl = normalizeBlacklist(a.blacklist);
-      if (a.api_key.trim() || bl) item.push(a.api_key.trim());
-      if (bl) item.push(bl);
+      var ak = a.api_key.trim();
+      var px = str(a.proxy).trim();
+      // 代理字段在第 6 位：前面缺 API Key / 黑名单时补空串占位
+      if (ak || bl || px) item.push(ak);
+      if (bl || px) item.push(bl);
+      if (px) item.push(px);
       out.accounts.push(item);
       validCount++;
     });
@@ -301,7 +580,10 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
     if (validCount === 0) warns.push("没有可用账号：脚本启动时会因缺少 accounts 直接退出");
 
     GROUPS.forEach(function (g) {
-      g.fields.forEach(function (f) {
+      var all = [];
+      if (g.subs) g.subs.forEach(function (s) { all = all.concat(s.fields); });
+      else all = g.fields || [];
+      all.forEach(function (f) {
         var r = readConfigValue(f.key, f.type);
         if (mode === "full" || !r.isDefault) out[f.key] = r.value;
       });
@@ -313,16 +595,45 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
 
     $("output").value = JSON.stringify(ordered, null, 2);
 
+    // 折叠标题栏计数
+    var changed = 0;
+    eachField(function (f) {
+      var r = readConfigValue(f.key, f.type);
+      if (!r.isDefault) changed++;
+    });
+    $("acc-count").textContent = validCount + " 个账号";
+    $("cfg-count").textContent = changed ? "已改 " + changed + " 项" : "未改动";
+
+    // 账号卡摘要同步用户名
+    accounts.forEach(function (a, i) {
+      var card = document.querySelector('details[data-acc-idx="' + i + '"] .acc-sub');
+      if (card) card.textContent = a.username || "未填写账号";
+    });
+
+    // 账号卡内的代理错误提示
+    var vr = validate();
+    accounts.forEach(function (a, i) {
+      var el = document.querySelector('[data-acc-warn="' + i + '"]');
+      if (!el) return;
+      var msg = vr.accIssues[i];
+      el.textContent = msg ? "⚠ " + msg : "";
+      el.classList.toggle("show", !!msg);
+    });
+
     var box = $("warn-box");
-    if (warns.length) {
-      box.className = "err";
-      box.textContent = "⚠ " + warns.join("；");
+    var all = warns.concat(vr.issues);
+    if (all.length) {
+      var isErr = warns.length > 0;
+      box.className = "show " + (isErr ? "err" : "tip");
+      box.innerHTML = (isErr ? "⚠ 存在问题：" : "⚠ 提示：") + "<ul>" +
+        all.map(function (t) { return "<li>" + esc(t) + "</li>"; }).join("") + "</ul>";
     } else if (validCount > 0) {
-      box.className = "tip";
+      box.className = "show ok";
       box.textContent = "✓ 配置有效：" + validCount + " 个账号" +
         (mode === "smart" ? "，精简模式仅导出非默认字段" : "，完整模式导出所有字段");
     } else {
-      box.className = ""; box.style.display = "none";
+      box.className = "";
+      box.textContent = "";
     }
     save();
   }
@@ -341,6 +652,13 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
     return data;
   }
 
+  function eachField(fn) {
+    GROUPS.forEach(function (g) {
+      if (g.subs) g.subs.forEach(function (s) { s.fields.forEach(fn); });
+      else (g.fields || []).forEach(fn);
+    });
+  }
+
   function importFromData(data, append) {
     var rawAccounts = null;
     if (Array.isArray(data)) {
@@ -352,14 +670,14 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
         catch (e) { rawAccounts = null; }
       }
       // 导入其他配置字段
-      GROUPS.forEach(function (g) {
-        g.fields.forEach(function (f) {
-          if (data[f.key] !== undefined) {
-            var el = configEls[f.key];
-            if (f.type === "bool") el.checked = !!data[f.key];
-            else el.value = str(data[f.key]);
-          }
-        });
+      eachField(function (f) {
+        if (data[f.key] === undefined) return;
+        var el = configEls[f.key];
+        if (!el) return;
+        if (f.type === "bool") el.checked = !!data[f.key];
+        else if (f.type === "lines" && Array.isArray(data[f.key])) el.value = data[f.key].join("\n");
+        else if (f.type === "select") { if (f.options.indexOf(str(data[f.key])) >= 0) el.value = str(data[f.key]); }
+        else el.value = str(data[f.key]);
       });
     }
 
@@ -382,7 +700,8 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
         password: str(item[1]),
         auto_renew: truthy(item[2]),
         api_key: str(item[3] || ""),
-        blacklist: normalizeBlacklist(bl)
+        blacklist: normalizeBlacklist(bl),
+        proxy: str(item[5] || "")
       };
     }).filter(function (a) { return a.username || a.password; });
 
@@ -467,11 +786,10 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
   function save() {
     try {
       var vals = {};
-      GROUPS.forEach(function (g) {
-        g.fields.forEach(function (f) {
-          var el = configEls[f.key];
-          vals[f.key] = f.type === "bool" ? el.checked : el.value;
-        });
+      eachField(function (f) {
+        var el = configEls[f.key];
+        if (!el) return;
+        vals[f.key] = f.type === "bool" ? el.checked : el.value;
       });
       localStorage.setItem(LS_KEY, JSON.stringify({
         accounts: accounts,
@@ -491,18 +809,17 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
           return {
             username: str(a.username), password: str(a.password),
             auto_renew: !!a.auto_renew, api_key: str(a.api_key),
-            blacklist: str(a.blacklist)
+            blacklist: str(a.blacklist), proxy: str(a.proxy)
           };
         });
       }
       if (data.values) {
-        GROUPS.forEach(function (g) {
-          g.fields.forEach(function (f) {
-            if (data.values[f.key] === undefined) return;
-            var el = configEls[f.key];
-            if (f.type === "bool") el.checked = !!data.values[f.key];
-            else el.value = str(data.values[f.key]);
-          });
+        eachField(function (f) {
+          if (data.values[f.key] === undefined) return;
+          var el = configEls[f.key];
+          if (!el) return;
+          if (f.type === "bool") el.checked = !!data.values[f.key];
+          else el.value = str(data.values[f.key]);
         });
       }
       if (data.mode) {
@@ -515,7 +832,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
 
   // ===== 事件绑定 =====
   $("add-account").addEventListener("click", function () {
-    accounts.push({ username: "", password: "", auto_renew: false, api_key: "", blacklist: "" });
+    accounts.push({ username: "", password: "", auto_renew: false, api_key: "", blacklist: "", proxy: "" });
     renderAccounts();
     generate();
     var inputs = $("account-list").querySelectorAll("input[data-field=username]");
@@ -534,7 +851,10 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
   $("account-list").addEventListener("change", function (e) {
     var t = e.target;
     if (t.getAttribute("data-field") === "auto_renew") {
-      accounts[parseInt(t.getAttribute("data-idx"), 10)].auto_renew = t.checked;
+      var i = parseInt(t.getAttribute("data-idx"), 10);
+      accounts[i].auto_renew = t.checked;
+      var row = $("account-list").querySelector('.renew-only[data-renew-only="' + i + '"]');
+      if (row) row.style.display = t.checked ? "" : "none";
       generate();
     }
   });
@@ -552,9 +872,33 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
     }
   });
 
+  // 折叠标题栏内的按钮/勾选框不触发折叠（只拦默认行为，不阻断事件冒泡）
+  document.addEventListener("click", function (e) {
+    if (!e.target.closest("summary")) return;
+    if (e.target.closest("button[data-no-toggle],input[data-no-toggle]")) e.preventDefault();
+  }, true);
+
   document.querySelectorAll("input[name=mode]").forEach(function (r) {
     r.addEventListener("change", generate);
   });
+
+  // 全部展开 / 收起
+  var allOpen = false;
+  $("toggle-all").addEventListener("click", function () {
+    allOpen = !allOpen;
+    document.querySelectorAll("#config-groups details").forEach(function (d) {
+      if (allOpen) d.setAttribute("open", "open"); else d.removeAttribute("open");
+    });
+    this.textContent = allOpen ? "全部收起" : "全部展开";
+  });
+
+  // 输出面板折叠
+  $("panel-toggle").addEventListener("click", function () {
+    var panel = $("out-panel");
+    var collapsed = panel.classList.toggle("collapsed");
+    this.textContent = collapsed ? "展开" : "收起";
+  });
+
   $("copy-btn").addEventListener("click", doCopy);
   $("download-btn").addEventListener("click", doDownload);
   $("reset-btn").addEventListener("click", doReset);
@@ -570,7 +914,7 @@ footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px;}
   var restored = load();
   renderAccounts();
   if (!restored && accounts.length === 0) {
-    accounts.push({ username: "", password: "", auto_renew: false, api_key: "", blacklist: "" });
+    accounts.push({ username: "", password: "", auto_renew: false, api_key: "", blacklist: "", proxy: "" });
     renderAccounts();
   }
   generate();

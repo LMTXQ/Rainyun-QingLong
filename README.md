@@ -1,8 +1,8 @@
 # 🌧️ 雨云自动签到（青龙面板版）
 
-基于 Selenium 的雨云（RainYun）多账号自动签到脚本，适配青龙面板运行，支持新版 Cap 人机验证、登录滑块识别与服务器自动续费。
+基于 Selenium 的雨云（RainYun）多账号自动签到脚本，适配青龙面板运行，支持新版 Cap 人机验证与服务器自动续费。
 
-> 本项目为二次开发，思路参考 [fatekey/Rainyun-Qiandao](https://github.com/fatekey/Rainyun-Qiandao)。仅作为学习参考，请勿用于其他用途。
+> ⚠️ **免责条款**：本项目仅供个人学习交流与技术研究使用，禁止用于任何商业用途，禁止用于任何违反雨云（RainYun）服务条款或相关法律法规的场景。使用本脚本所产生的一切后果——包括但不限于账号被封禁或限制、积分与资产变动、服务中断、数据丢失、法律纠纷——均由使用者自行承担，作者与本项目贡献者不承担任何直接或间接责任。下载、部署或运行本脚本，即视为你已完整阅读并接受本条款。
 
 ---
 
@@ -11,9 +11,18 @@
 ### 🎯 核心功能
 
 - ✅ **多账号签到**：按配置顺序逐个执行，账号之间自动随机间隔
-- ✅ **新版 Cap 人机验证**：干净浏览器模式（Xvfb 有头渲染）通过 PoW 验证
-- ✅ **登录验证码识别**：腾讯滑块使用 `ddddocr` + OpenCV 特征匹配自动完成
+- ✅ **新版 Cap 人机验证**：Xvfb 有头渲染 + 仅清理 `cdc_` 标记，不做任何指纹伪装，通过 PoW 验证
 - ✅ **服务器自动续费**：基于 API Key 检查到期时间，剩余天数不足时自动续费
+- ✅ **代理支持**：固定代理 / 节点池轮换 / 账号级独立代理三种模式，详见「代理配置」
+
+### 🌐 代理支持
+
+- ✅ **三种供给方式**：固定代理（单一出口）、节点池静态列表、提取接口或本地文件动态补给
+- ✅ **三种取用策略**：`exclusive` 一轮一换、`cache` 全局绑定、`random` 随机取用
+- ✅ **两级探针校验**：TCP 预筛快速剔除废节点，再用 HTTPS 探针实测状态码与耗时
+- ✅ **账号级三态代理**：每个账号可独立设置「跟随全局 / 强制直连 / 独立代理」
+- ✅ **失效自动换节点**：失败后重探针确认节点死亡才换节点重试，业务失败（密码错、验证码不过）不浪费节点
+- ✅ **全程直连兜底**：代理不可用时自动回落直连，不会因代理故障中断任务
 
 ### 🛡️ 安全保障
 
@@ -30,8 +39,6 @@
 .
 ├── RainYun/
 │   └── RainYun.py          # 主脚本（单文件）
-├── tools/
-│   └── stealth.min.js      # 旧模式使用的反检测脚本（干净模式不需要）
 ├── config-generator.html   # 配置生成器（浏览器打开即可用）
 ├── LICENSE
 └── README.md
@@ -46,13 +53,13 @@
 青龙面板「依赖管理 → Python3」中安装：
 
 ```
-opencv-python ddddocr requests selenium
+requests selenium
 ```
 
 或手动安装：
 
 ```bash
-pip install opencv-python ddddocr requests selenium
+pip install requests selenium
 ```
 
 ### 🐧 系统依赖
@@ -83,7 +90,7 @@ apt update && apt install -y chromium chromium-driver xvfb
 | --- | --- |
 | 名称 | `雨云签到` |
 | 链接 | `https://github.com/LMTXQ/Rainyun-QingLong.git` |
-| 白名单 | `RainYun`（旧模式需改用 `RainYun\|tools`） |
+| 白名单 | `RainYun` |
 | 分支 | `main` |
 | 定时规则 | `0 2 * * *`（每天凌晨 2 点拉取更新） |
 
@@ -106,8 +113,6 @@ apt update && apt install -y chromium chromium-driver xvfb
 /ql/scripts/
 └── RainYun/
     ├── RainYun.py          # 主脚本
-    ├── tools/
-    │   └── stealth.min.js  # 仅旧模式需要
     └── ...
 ```
 
@@ -123,11 +128,12 @@ apt update && apt install -y chromium chromium-driver xvfb
 
 ### 👤 账号格式
 
-`accounts` 中每个账号是一个数组，后三项可选：
+`accounts` 中每个账号是一个数组，后四项可选：
 
 ```json
-[["账号1", "密码1", "true", "API_Key_1", "9768|5432"],
- ["账号2", "密码2", "false"]]
+[["账号1", "密码1", "true", "API_Key_1", "9768|5432", "http://1.2.3.4:8080"],
+ ["账号2", "密码2", "false"],
+ ["账号3", "密码3", "false", "", "", "off"]]
 ```
 
 | 位置 | 含义 | 是否必填 |
@@ -137,9 +143,12 @@ apt update && apt install -y chromium chromium-driver xvfb
 | 3 | 是否自动续费（`true`/`false`） | 否，默认 `false` |
 | 4 | API Key（用于积分查询与自动续费） | 否 |
 | 5 | 续费黑名单，多个服务器 ID 用 `\|` 分隔 | 否 |
+| 6 | 代理（三态：空 = 跟随全局 / `off` = 强制直连 / 代理串 = 账号独立代理） | 否 |
 
 > 💡 自动续费依赖 API Key，未配置 API Key 时会跳过续费并在日志中提示。
 > API Key 在雨云控制台「个人中心 → API 密钥」中创建。
+>
+> 💡 第 6 位代理字段的优先级高于全局配置：填写代理串时该账号只走这个代理（探针不通过则直连兜底，不会回落到节点池）；填写 `off` 时该账号无视全局代理强制直连。
 
 ### 🔧 完整配置项
 
@@ -154,18 +163,6 @@ apt update && apt install -y chromium chromium-driver xvfb
 | --- | --- | --- |
 | `timeout` | `20` | 页面元素等待超时（秒） |
 | `max_delay` | `5` | 每个账号签到前的随机延时上限（分钟），另叠加 0–60 秒随机秒数 |
-| `clean_browser` | `true` | 浏览器模式，见「浏览器模式说明」 |
-
-**登录验证码**
-
-| 字段 | 默认值 | 说明 |
-| --- | --- | --- |
-| `similarity_threshold` | `0.4` | 滑块验证码相似度阈值，低于该值判定识别失败并重试 |
-| `captcha_retry_limit` | `10` | 验证码重试次数，`-1` 表示无限重试 |
-| `captcha_retry_timeout` | `60` | 验证码重试的最大退避时长（秒） |
-| `download_max_retries` | `3` | 验证码图片下载重试次数 |
-| `download_retry_delay` | `2` | 下载重试间隔（秒） |
-| `download_timeout` | `10` | 图片下载超时（秒） |
 
 **API 与续费**
 
@@ -175,17 +172,37 @@ apt update && apt install -y chromium chromium-driver xvfb
 | `api_request_timeout` | `10` | API 请求超时（秒） |
 | `api_max_retries` | `3` | API 请求重试次数 |
 | `api_retry_delay` | `2` | API 重试间隔（秒） |
-| `renew_days` | `7` | 每次续费天数 |
+| `renew_days` | `7` | 每次续费天数，仅支持 `7` 或 `30`（后端按 `RenewPointPrice` 档位查价，其他值必然失败） |
 | `renew_threshold_days` | `3` | 剩余天数 ≤ 该值时触发续费 |
 | `min_points_reserve` | `5000` | 续费后积分不得低于该值 |
+| `renew_channel` | `api` | 续费通道：`api` = 开放 API（需 API Key，缺失时回退浏览器通道）；`browser` = 复用已登录页面（**暂未实现**） |
+
+**签到**
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `signin_max_retries` | `1` | 签到重试次数（不含首次），仅对「无法确认领取结果」重试；需绑定/实名、网络受限这类确定失败不重试 |
+
+**代理**
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `proxy_enabled` | `false` | 全局代理总开关。关闭时走全局的账号全部直连（账号级 `off` 与独立代理不受影响） |
+| `proxy_url` | `""` | 固定代理链接，如 `http://ip:port`。**非空时全账号优先走它，节点池全部不生效**；探针失败自动直连兜底 |
+| `proxy_pool` | `[]` | 节点池静态列表，JSON 数组，元素为代理串。与本地文件内容合并去重 |
+| `proxy_pool_api` | `""` | `http(s)://…` = 提取接口（池不足时拉新节点）；其他值 = 本地 JSON 数组文件路径（每次取用重读，改文件即热更新）。**可与 `proxy_pool` 同时使用，叠加供给** |
+| `proxy_pick_strategy` | `exclusive` | 节点池取用策略，见下方「取用策略」 |
+| `proxy_pick_max_tries` | `5` | 单次取用最多尝试的节点数，防全坏池死循环；耗尽时先走提取接口补给 |
+| `proxy_validate_timeout` | `8` | 代理探针超时（秒）。**必须大于 `proxy_max_response_time`**，否则慢节点会先被超时打断，响应上限永远判不到 |
+| `proxy_max_response_time` | `5` | 探针响应上限（秒）。状态 200 且耗时不超过该值才算可用 |
+| `proxy_retry_per_account` | `2` | 单账号因代理失效换节点重试次数（仅连接类失败触发，业务失败不换节点） |
 
 **其他**
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `points_to_cny_rate` | `2000` | 多少积分折合 1 元，仅用于日志显示 |
-| `signin_getpoints_by_api` | `true` | `true` 走 API 查积分（需 API Key），`false` 走页面识别 |
-| `stealth_js_path` | `../tools/stealth.min.js` | 反检测脚本路径（相对主脚本目录），**仅 `clean_browser=false` 时生效** |
+| `signin_getpoints_by_api` | `true` | `true` 走 API 查积分（需 API Key，否则积分显示为 0），`false` 走页面识别 |
 
 </details>
 
@@ -223,7 +240,99 @@ apt update && apt install -y chromium chromium-driver xvfb
 }
 ```
 
+**节点池轮换（静态列表 + 本地文件）**
+
+```json
+{
+  "accounts": [["user@qq.com", "password"]],
+  "proxy_enabled": true,
+  "proxy_pool": ["http://1.1.1.1:8080", "http://2.2.2.2:8080"],
+  "proxy_pool_api": "/ql/data/proxies.json",
+  "proxy_pick_strategy": "exclusive"
+}
+```
+
+**固定代理 + 单账号强制直连**
+
+```json
+{
+  "accounts": [
+    ["user1@qq.com", "pwd1", "false", "", "", "off"],
+    ["user2@qq.com", "pwd2", "false"]
+  ],
+  "proxy_enabled": true,
+  "proxy_url": "http://127.0.0.1:7890"
+}
+```
+
 </details>
+
+### 🌐 代理配置
+
+代理为可选项，不配置时全部直连。开启后可用于规避风控、分散出口 IP。
+
+#### 出口解析优先级
+
+脚本按以下顺序决定每个账号走哪个代理，命中即返回：
+
+| 顺序 | 条件 | 结果 |
+| --- | --- | --- |
+| 1 | 账号第 6 位为 `off` | 强制直连（忽略全局配置） |
+| 2 | 账号第 6 位为代理串 | 使用该独立代理；探针不通过则直连兜底，**不回落到节点池** |
+| 3 | `proxy_enabled` 为 `false` | 直连 |
+| 4 | `proxy_url` 非空 | 使用固定代理；探针不通过则直连兜底，**节点池全部不生效** |
+| 5 | 节点池有可用节点 | 按 `proxy_pick_strategy` 取用 |
+| 6 | 以上都不满足 | 直连兜底 |
+
+#### 三种供给方式
+
+| 方式 | 配置 | 适用场景 |
+| --- | --- | --- |
+| **固定代理** | `proxy_url` | 有稳定代理（如本地 Clash、固定 IP 隧道），所有账号共用同一出口 |
+| **节点池静态列表** | `proxy_pool` 数组 | 手头有一批代理，希望按策略轮换使用 |
+| **提取接口 / 本地文件** | `proxy_pool_api` | 从代理服务商 API 动态拉取，或由外部程序写入本地 JSON 文件热更新 |
+
+> ⚠️ **固定代理与节点池是二选一关系**：`proxy_url` 非空时，节点池（静态列表、提取接口、本地文件）全部不生效。
+>
+> 💡 **静态列表与提取接口可以同时配置**：两者是叠加供给关系。脚本先把静态列表与本地文件合并去重作为基础池，池子取尽时才调用提取接口拉新节点补给一轮。
+
+#### 取用策略
+
+`proxy_pick_strategy` 控制节点池如何分配节点：
+
+| 策略 | 行为 | 适用场景 |
+| --- | --- | --- |
+| `exclusive`（默认） | 一个节点本轮只用一次，用完即弃 | 账号多、希望每个账号出口都不同 |
+| `cache` | 全局绑定第一个可用节点，所有账号共用；节点死亡时自动解绑并重新选取 | 希望所有账号走同一出口，减少 IP 波动 |
+| `random` | 每次取用从可用池中随机挑选 | 希望出口 IP 随机分散 |
+
+#### 探针与失效处理
+
+脚本对每个节点做两级校验，只有真正能连通雨云站点的节点才会被使用：
+
+1. **TCP 预筛**：1.5 秒内能建立连接，快速过滤掉端口不通的废节点
+2. **HTTPS 探针**：经代理访问雨云站点，状态码 200 且耗时 ≤ `proxy_max_response_time` 才算可用
+
+> ⚠️ `proxy_validate_timeout` 必须**大于** `proxy_max_response_time`。若探针超时小于响应上限，慢节点会先被超时打断，响应上限永远判不到，配置形同虚设。默认 8 秒 / 5 秒是安全组合。
+
+节点失效的处理分两种情况：
+
+| 情况 | 判定方式 | 处理 |
+| --- | --- | --- |
+| 连接类失败 | 重跑探针，确认节点不通 | 标记死亡，换新节点重试（最多 `proxy_retry_per_account` 次） |
+| 业务失败（密码错、验证码不过） | 探针仍通，说明代理正常 | **不换节点**，避免无谓消耗节点 |
+
+#### 本地节点文件格式
+
+`proxy_pool_api` 填非 `http(s)://` 的值时按本地文件路径处理，需为 JSON 数组，与 `proxy_pool` 同构：
+
+```json
+["http://1.1.1.1:8080", "http://user:pass@2.2.2.2:3128", "3.3.3.3:8888"]
+```
+
+- 支持省略协议，脚本会自动补 `http://`
+- 仅支持 `http` / `https` 代理，`socks` 需额外依赖，不做隐式支持
+- 每次取用都会重新读取文件，外部程序改写文件即可实现热更新，无需重启任务
 
 ### 🧩 配置生成器
 
@@ -251,20 +360,21 @@ python RainYun/RainYun.py
 
 ---
 
-## 🌐 浏览器模式说明
+## 🌐 浏览器运行方式
 
-`clean_browser` 决定浏览器的启动方式，是能否通过 Cap 人机验证的关键。
+脚本固定使用「Xvfb 有头渲染」这一种运行方式，这是能否通过 Cap 人机验证的关键。
 
-| 模式 | 取值 | 行为 |
-| --- | --- | --- |
-| 干净模式（默认） | `true` | 自动启动 Xvfb 虚拟显示（`:99`，1920x1080x24），Chrome 有头运行、使用原生 UA、不注入指纹伪装脚本，仅清理 `cdc_` 标记 |
-| 旧模式 | `false` | Chrome 无头运行，按账号确定性生成 UA，注入 `stealth.min.js` 反检测脚本 |
+| 项目 | 行为 |
+| --- | --- |
+| 渲染方式 | 自动启动 Xvfb 虚拟显示（`:99`，1920x1080x24），Chrome 有头运行 |
+| User-Agent | 使用 Chrome 原生 UA，不做伪造 |
+| 反检测 | 不注入任何指纹伪装脚本，仅清理 ChromeDriver 的 `cdc_` 标记 |
+| 窗口尺寸 | 1280x900（控制在 Xvfb 屏幕内，避免触发 Cap 的 `window_exceeds_screen`） |
+| 后台节流 | 关闭定时器节流，保障 Cap 的 instrumentation 脚本正常运行 |
 
-> ⚠️ **Cap 人机验证会检测自动化篡改**：注入 stealth、无头渲染都可能触发 `instr_timeout`（组件 20 秒内未应答）。因此默认使用干净模式，旧模式大概率无法通过验证，仅作为备用。
+> ⚠️ **Cap 人机验证会检测自动化篡改**：注入 stealth、伪造 UA、无头渲染都可能触发 `instr_timeout`（组件 20 秒内未应答）。因此脚本刻意不做任何指纹伪装，只清理 `cdc_` 标记。
 
-使用干净模式的前提是系统已安装 `Xvfb`；若启动失败，脚本会回退到无头模式并在日志中警告。
-
-> `stealth_js_path` 默认值为 `../tools/stealth.min.js`，相对主脚本所在目录解析，即项目根目录下的 `tools/stealth.min.js`，与仓库文件位置一致。
+使用前提是系统已安装 `Xvfb`；若启动失败，脚本会在日志中警告，此时 Chrome 可能无法启动。
 
 ---
 
@@ -324,11 +434,10 @@ python RainYun/RainYun.py
 
 Cap 的 instrumentation 脚本有 20 秒硬超时。常见原因：
 
-1. 未使用干净模式（`clean_browser` 被设为 `false`）
-2. 系统未安装 `Xvfb`，Chrome 实际以无头方式启动
-3. 机器 CPU 资源紧张，验证脚本被饿死
+1. 系统未安装 `Xvfb`，Chrome 实际以无头方式启动
+2. 机器 CPU 资源紧张，验证脚本被饿死
 
-建议确认 `clean_browser` 为 `true`，且 `apt list --installed | grep xvfb` 有输出。
+建议确认 `apt list --installed | grep xvfb` 有输出。
 
 </details>
 
@@ -342,13 +451,6 @@ apt update && apt install -y chromium chromium-driver xvfb
 ```
 
 并确认两个包版本一致。
-
-</details>
-
-<details>
-<summary><strong>Q: 登录时滑块验证码一直失败</strong></summary>
-
-可适当降低 `similarity_threshold`（如 `0.3`）或提高 `captcha_retry_limit`（`-1` 为无限重试）。若长期失败，通常是雨云调整了验证码样式，需要更新识别逻辑。
 
 </details>
 
@@ -368,6 +470,29 @@ apt update && apt install -y chromium chromium-driver xvfb
 2. 第 4 项是否填写了有效 API Key
 3. 服务器是否在续费黑名单中
 4. 续费后积分是否会低于 `min_points_reserve`
+
+</details>
+
+<details>
+<summary><strong>Q: 配了代理但日志显示「直连兜底」</strong></summary>
+
+依次检查：
+
+1. `proxy_enabled` 是否为 `true`（总开关关闭时全局代理全部不生效）
+2. 代理串格式是否为 `http://ip:port`，仅支持 `http` / `https`
+3. 探针是否能连通：日志中会有「探针 xxx 状态 / 耗时」的记录
+4. 若同时填了 `proxy_url` 和节点池，固定代理优先，节点池不会生效
+5. `proxy_validate_timeout` 是否小于 `proxy_max_response_time`（这会导致慢节点永远判不过）
+
+</details>
+
+<details>
+<summary><strong>Q: 节点池一直提示「耗尽且无法补给」</strong></summary>
+
+1. 检查 `proxy_pool` 里的节点是否都已被标记死亡（每轮任务开始时死亡标记会重置）
+2. 检查 `proxy_pool_api` 提取接口是否返回了有效格式（支持纯文本行、JSON 数组）
+3. 检查本地文件路径是否存在、是否为合法的 JSON 数组
+4. 适当调大 `proxy_pick_max_tries`，让脚本尝试更多候选节点
 
 </details>
 
@@ -395,14 +520,16 @@ apt update && apt install -y chromium chromium-driver xvfb
 <details open>
 <summary><strong>当前版本</strong></summary>
 
-- ✅ 适配雨云新版 **Cap 人机验证**，引入干净浏览器模式（Xvfb 有头 + 不注入 stealth）
-- ✅ 新增 `clean_browser` 配置项，替代独立的 `CLEAN_BROWSER` 环境变量
+- ✅ 适配雨云新版 **Cap 人机验证**，采用 Xvfb 有头渲染 + 不注入 stealth 的方案
+- ✅ 新增**代理支持**：固定代理 / 节点池轮换 / 账号级三态代理，含两级探针校验与失效换节点重试
+- ✅ 移除腾讯滑块（tcaptcha）识别链路与相关依赖（`ddddocr` / OpenCV）
+- ✅ 移除浏览器旧模式（无头 + stealth + 伪造 UA），固定单一运行方式
 - ✅ 配置统一为单一环境变量 `RAINYUN_CONFIG`，移除旧版 `RAINYUN_ACCOUNT`
 - ✅ 主脚本重构为单文件 `RainYun/RainYun.py`
 - ✅ 新增配置生成器 `config-generator.html`
 - ✅ 签到积分识别适配新版页面结构
 - ✅ 续费摘要输出格式优化，多服务器逐块展示
-- ✅ 修复 Xvfb 进程残留、验证码刷新无等待等问题
+- ✅ 修复 Xvfb 进程残留等问题
 
 </details>
 
@@ -433,9 +560,36 @@ apt update && apt install -y chromium chromium-driver xvfb
 
 ## ⚠️ 免责声明
 
-- 本项目仅供 **学习交流** 使用，请勿用于商业用途
-- 使用本脚本所产生的 **一切后果** 由使用者自行承担，包括但不限于账号异常、积分变动、服务条款风险
-- 作者不对任何损失或法律问题负责，请遵守雨云官网的用户协议
+**使用前请务必阅读本条款。下载、部署或运行本脚本，即视为你已完整阅读、理解并接受以下全部内容。**
+
+### 使用限制
+
+- 本项目仅供 **个人学习、技术研究与交流** 使用，**严禁任何形式的商业用途**
+- 严禁将本脚本用于批量注册、恶意刷量、攻击服务、绕过付费等违反雨云（RainYun）服务条款的行为
+- 严禁将本脚本用于任何违反所在地法律法规的场景
+- 请在使用前自行确认你的行为是否符合雨云官网的用户协议及相关法律规定
+
+### 风险自担
+
+使用本脚本所产生的 **一切后果由使用者自行承担**，包括但不限于：
+
+| 风险类型 | 具体情形 |
+| --- | --- |
+| 账号风险 | 账号被封禁、限制登录、功能受限、实名信息被标记 |
+| 资产风险 | 积分异常扣除、服务器续费失败、服务中断、数据丢失 |
+| 网络风险 | 使用代理导致的 IP 封禁、出口节点被列入黑名单 |
+| 法律风险 | 因违反服务条款或法律法规而产生的纠纷与责任 |
+
+### 责任免除
+
+- 作者与本项目所有贡献者 **不承担任何直接、间接、附带、特殊或惩罚性赔偿责任**
+- 作者不对脚本的可用性、稳定性、准确性作任何明示或暗示的担保
+- 作者不保证脚本能持续适配雨云官网的接口与页面变更，接口变动可能导致脚本失效
+- 因使用或无法使用本脚本而造成的任何损失，作者概不负责
+
+### 第三方组件
+
+本项目使用的第三方库（`requests`、`selenium`、`chromium` 等）遵循各自的许可协议，使用者需自行遵守。
 
 ---
 
