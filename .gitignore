@@ -29,6 +29,9 @@ log
 # 本地备份目录
 _backup_*/
 
+# 生成器扫描产物（scan-plugins.ps1 动态生成）
+RainYun/builder/plugins-manifest.js
+
 # IDE
 .vscode/
 .idea/
