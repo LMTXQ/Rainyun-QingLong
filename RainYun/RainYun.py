@@ -449,12 +449,27 @@ PLUGIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
 PLUGIN_HOOKS = ("before_all", "after_all", "before_account", "after_account")
 
 
+class _InfoBuffer:
+    """日志缓冲：INFO 收进列表（供宿主合并输出），warning/error 等仍即时打印"""
+
+    def __init__(self, lines: List[str]):
+        self._lines = lines
+
+    def info(self, msg, *args, **kwargs):
+        self._lines.append(str(msg) % args if args else str(msg))
+
+    def __getattr__(self, name):
+        return getattr(logger, name)
+
+
 class PluginManager:
     """环境族 · 插件环境：启动时按配置节门禁加载插件并登记「钩子 → 入口」，运行时按表分发"""
 
     def __init__(self, config: dict):
         self.config = config
         self.registry: Dict[str, List[PluginEntry]] = {h: [] for h in PLUGIN_HOOKS}
+        self.summary_lines: List[str] = []
+        self._buf = _InfoBuffer(self.summary_lines)
         self._scan()
 
     def _scan(self):
@@ -465,7 +480,7 @@ class PluginManager:
             logger.warning("⚠️  plugins 配置不是对象，已忽略")
             user_cfg = {}
         if not os.path.isdir(PLUGIN_DIR):
-            logger.info("🔌 插件: 未发现 plugins 目录，跳过")
+            self._buf.info("🔌 插件: 未发现 plugins 目录，跳过")
             return
 
         # 插件 = plugins/<名>/ 文件夹（名 = 配置节名）；_ / . 前缀文件夹与散置 .py 文件均不扫描
@@ -488,10 +503,10 @@ class PluginManager:
                  and not f.startswith(("_", "."))}
         for stem in sorted(user_cfg):
             if stem not in stems:
-                logger.info(f"🔌 配置有 {stem} 节，但 plugins/ 无对应可加载文件，忽略")
+                self._buf.info(f"🔌 配置有 {stem} 节，但 plugins/ 无对应可加载文件，忽略")
 
         for hook, entries in self.registry.items():
-            logger.info(f"🔌 钩子 {hook}: {[e.name for e in entries] or '无'}")
+            self._buf.info(f"🔌 钩子 {hook}: {[e.name for e in entries] or '无'}")
 
     def _mount(self, path: str, fname: str, user_cfg: dict):
         stem = fname   # 文件夹名即插件名（= 配置节名）
@@ -499,7 +514,7 @@ class PluginManager:
         # D2 粗门禁：配置里没有该插件节 → 不加载文件
         section = user_cfg.get(stem)
         if section is None:
-            logger.info(f"🔌 插件 {stem}: 未配置")
+            self._buf.info(f"🔌 插件 {stem}: 未配置")
             return
         if not isinstance(section, dict):
             logger.warning(f"⚠️  插件 {stem}: 配置段不是对象，跳过")
@@ -519,12 +534,12 @@ class PluginManager:
             logger.warning(f"⚠️  插件 {stem}: 缺少 register(user_cfg, logger)，跳过")
             return
         try:
-            manifest = register(dict(section), logger)
+            manifest = register(dict(section), self._buf)
         except Exception as e:
             logger.warning(f"⚠️  插件 {stem}: register 异常，跳过: {e}", exc_info=True)
             return
         if not manifest:
-            logger.info(f"🔌 插件 {stem}: 未启用")
+            self._buf.info(f"🔌 插件 {stem}: 未启用")
             return
         if not isinstance(manifest, dict):
             logger.warning(f"⚠️  插件 {stem}: register 应返回 dict 或 None，已跳过")
@@ -558,7 +573,7 @@ class PluginManager:
         for hook, entry in pending:
             self.registry[hook].append(entry)
 
-        logger.info(f"🔌 插件 {name}: 挂载 {', '.join(mounted) or '无'}")
+        self._buf.info(f"🔌 插件 {name}: 挂载 {', '.join(mounted) or '无'}")
 
     def call_hook(self, hook: str, plugin_ctx: PluginContext):
         entries = self.registry.get(hook, [])
@@ -650,17 +665,19 @@ class ProxyPoolManager:
         self.cached = ""         # cache：本次运行全局绑定的节点
         self.supplied = []       # API 补给入池的节点
         self._file_warned = False
+        self.summary_lines: List[str] = []
+        self._buf = _InfoBuffer(self.summary_lines)
 
         if not config.get("proxy_enabled"):
-            logger.info("🌐 代理环境: 未启用（全部直连）")
+            self._buf.info("🌐 代理环境: 未启用（全部直连）")
             return
         fixed = normalize_proxy(config.get("proxy_url"))
         if fixed:
-            logger.info(f"🌐 代理环境: 固定代理 {fixed}")
+            self._buf.info(f"🌐 代理环境: 固定代理 {fixed}")
         else:
             local = self._local_pool()
             api_desc = " + 提取接口" if self._api_url() else ""
-            logger.info(
+            self._buf.info(
                 f"🌐 代理环境: 节点池轮换（本地 {len(local)} 节点{api_desc}，策略 {self.strategy}）"
             )
 
@@ -2626,14 +2643,24 @@ def main():
     # 加载配置（环境族）
     config = Config().config
 
-    # 解析账号（环境族）
-    accounts = parse_accounts(config)
-
     # 代理环境（环境族）：节点池供给与取用策略，跨账号共享同一池状态
     proxy_manager = ProxyPoolManager(config)
 
     # 插件环境（环境族）：启动时按配置门禁加载并建表
     plugin_manager = PluginManager(config)
+
+    # 环境摘要（代理 + 插件/钩子）一次性合并输出，位于账号块之前
+    env_lines = proxy_manager.summary_lines + plugin_manager.summary_lines
+    env_log = (
+        f"{('=' * 80)}\n"
+        "\n  ✅ 环境加载成功\n"
+        + "".join(f"  {line}\n" for line in env_lines)
+    )
+    logger.info(env_log)
+
+    # 解析账号（环境族）
+    accounts = parse_accounts(config)
+
     plugin_manager.call_hook("before_all", PluginContext(config=config, logger=logger))
 
     # 存储所有账号的执行结果
