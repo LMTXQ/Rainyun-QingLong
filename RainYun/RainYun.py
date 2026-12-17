@@ -23,6 +23,7 @@
               execute_auto_renew / sign_in_rainyun / main
 """
 import atexit
+import importlib.util
 import json
 import logging
 import os
@@ -35,7 +36,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Tuple, Optional, Callable
 from dataclasses import dataclass
 
 # 第三方库导入
@@ -132,6 +133,26 @@ class RuntimeContext:
     config: dict
 
 
+@dataclass
+class PluginContext:
+    """数据载体 · 插件上下文：由 PluginManager 每次调用入口前注入当前插件配置"""
+    account: Optional[Account] = None
+    config: Optional[dict] = None
+    plugin_config: Optional[dict] = None
+    result: Optional[AccountResult] = None
+    results: Optional[List[AccountResult]] = None
+    logger: logging.Logger = logger
+
+
+@dataclass
+class PluginEntry:
+    """数据载体 · 登记表中的一条：某插件在某钩子上的挂载入口"""
+    name: str
+    priority: int
+    config: dict
+    func: Callable
+
+
 # ------------------------------
 # 环境族（装配一次 · 失败即中断 · 随 ctx 注入）
 # ------------------------------
@@ -203,6 +224,9 @@ class Config:
         "proxy_validate_timeout": 8,         # 代理可用性探针超时
         "proxy_max_response_time": 5,        # 探针响应上限，超过视为不可用
         "proxy_retry_per_account": 2,        # 单账号因代理失效换节点重试次数（仅连接类失败）
+
+        # 插件配置（节名 = 插件文件名去 .py）；空对象 = 不加载任何插件
+        "plugins": {},
     }
 
     @staticmethod
@@ -417,6 +441,135 @@ def parse_accounts(config: dict) -> List[Account]:
     except ValueError as e:
         logger.error(f"❌ 账号配置错误: {e}")
         sys.exit(1)
+
+
+# ===== 环境族 · 插件环境 =====
+
+PLUGIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
+PLUGIN_HOOKS = ("before_all", "after_all", "before_account", "after_account")
+
+
+class PluginManager:
+    """环境族 · 插件环境：启动时按配置节门禁加载插件并登记「钩子 → 入口」，运行时按表分发"""
+
+    def __init__(self, config: dict):
+        self.config = config
+        self.registry: Dict[str, List[PluginEntry]] = {h: [] for h in PLUGIN_HOOKS}
+        self._scan()
+
+    def _scan(self):
+        # D3：仅缺失或 null 视为空对象；其他非 dict 一律 warning（含 [] / ""）
+        raw_cfg = self.config.get("plugins")
+        user_cfg = {} if raw_cfg is None else raw_cfg
+        if not isinstance(user_cfg, dict):
+            logger.warning("⚠️  plugins 配置不是对象，已忽略")
+            user_cfg = {}
+        if not os.path.isdir(PLUGIN_DIR):
+            logger.info("🔌 插件: 未发现 plugins 目录，跳过")
+            return
+
+        # 插件 = plugins/<名>/ 文件夹（名 = 配置节名）；_ / . 前缀文件夹与散置 .py 文件均不扫描
+        for fname in sorted(os.listdir(PLUGIN_DIR)):
+            fpath = os.path.join(PLUGIN_DIR, fname)
+            if not os.path.isdir(fpath) or fname.startswith(("_", ".")):
+                continue
+            try:
+                self._mount(os.path.join(fpath, "index.py"), fname, user_cfg)
+            except Exception as e:
+                logger.warning(f"⚠️  插件加载失败 {fname}: {e}")
+                continue
+
+        for entries in self.registry.values():
+            entries.sort(key=lambda e: e.priority)
+
+        # D9：未知插件节提示——配置有节但目录无对应可加载文件（拼错名 / 未部署 / _ 前缀模板）
+        stems = {f for f in os.listdir(PLUGIN_DIR)
+                 if os.path.isdir(os.path.join(PLUGIN_DIR, f))
+                 and not f.startswith(("_", "."))}
+        for stem in sorted(user_cfg):
+            if stem not in stems:
+                logger.info(f"🔌 配置有 {stem} 节，但 plugins/ 无对应可加载文件，忽略")
+
+        for hook, entries in self.registry.items():
+            logger.info(f"🔌 钩子 {hook}: {[e.name for e in entries] or '无'}")
+
+    def _mount(self, path: str, fname: str, user_cfg: dict):
+        stem = fname   # 文件夹名即插件名（= 配置节名）
+
+        # D2 粗门禁：配置里没有该插件节 → 不加载文件
+        section = user_cfg.get(stem)
+        if section is None:
+            logger.info(f"🔌 插件 {stem}: 未配置")
+            return
+        if not isinstance(section, dict):
+            logger.warning(f"⚠️  插件 {stem}: 配置段不是对象，跳过")
+            return
+
+        # 加载模块（顶层只允许定义，不得有副作用）
+        spec = importlib.util.spec_from_file_location(f"rainyun_plugin_{stem}", path)
+        if spec is None or spec.loader is None:
+            raise ImportError("无法创建模块加载规格")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        # D1：交给插件自己的 register 决定是否启用、挂哪些钩子
+        #（插件版本号等信息也由 register 内自行打印一次，宿主不追踪——D10）
+        register = getattr(module, "register", None)
+        if not callable(register):
+            logger.warning(f"⚠️  插件 {stem}: 缺少 register(user_cfg, logger)，跳过")
+            return
+        try:
+            manifest = register(dict(section), logger)
+        except Exception as e:
+            logger.warning(f"⚠️  插件 {stem}: register 异常，跳过: {e}", exc_info=True)
+            return
+        if not manifest:
+            logger.info(f"🔌 插件 {stem}: 未启用")
+            return
+        if not isinstance(manifest, dict):
+            logger.warning(f"⚠️  插件 {stem}: register 应返回 dict 或 None，已跳过")
+            return
+
+        name = str(manifest.get("name") or stem)
+        hooks = manifest.get("hooks") or ()
+        if isinstance(hooks, str):
+            hooks = (hooks,)
+        elif not isinstance(hooks, (list, tuple)):
+            logger.warning(f"⚠️  插件 {name}: hooks 应为字符串或序列，已忽略")
+            return
+        hooks = [h for h in hooks if isinstance(h, str) and h]
+        func = manifest.get("handler") or getattr(module, "handle", None)
+        if hooks and not callable(func):
+            logger.warning(f"⚠️  插件 {name}: 声明了 hooks 但缺少可调用 handle，跳过")
+            return
+        try:
+            priority = int(manifest.get("priority", 100))
+        except (TypeError, ValueError):
+            logger.warning(f"⚠️  插件 {name}: priority 非整数，按 100 处理")
+            priority = 100
+
+        pending, mounted = [], []
+        for hook in hooks:
+            if hook not in self.registry:
+                logger.warning(f"⚠️  插件 {name} 声明了未知钩子 {hook}，已忽略")
+                continue
+            pending.append((hook, PluginEntry(name, priority, dict(section), func)))
+            mounted.append(hook)
+        for hook, entry in pending:
+            self.registry[hook].append(entry)
+
+        logger.info(f"🔌 插件 {name}: 挂载 {', '.join(mounted) or '无'}")
+
+    def call_hook(self, hook: str, plugin_ctx: PluginContext):
+        entries = self.registry.get(hook, [])
+        if not entries:
+            return
+        for entry in entries:
+            plugin_ctx.plugin_config = entry.config
+            try:
+                entry.func(hook, plugin_ctx)
+            except Exception as e:
+                logger.warning(f"⚠️  插件 {entry.name} 钩子 {hook} 异常: {e}", exc_info=True)
 
 
 # ===== 环境族 · 代理环境 =====
@@ -2333,7 +2486,9 @@ def execute_auto_renew(account: Account, config: dict,
         return f"续费失败: {str(e)}"
 
 
-def sign_in_rainyun(account: Account, config: dict, proxy_manager: Optional[ProxyPoolManager] = None) -> AccountResult:
+def sign_in_rainyun(account: Account, config: dict,
+                    proxy_manager: Optional[ProxyPoolManager] = None,
+                    plugin_manager: Optional[PluginManager] = None) -> AccountResult:
     """流程族 · 账号流程：解析代理 → 装配环境 → 登录 → 积分 → 签到 → 积分 → 续费 → 清理
 
     失败策略：登录失败重试 1 次，仍失败则记录并跳过该账号；
@@ -2352,102 +2507,113 @@ def sign_in_rainyun(account: Account, config: dict, proxy_manager: Optional[Prox
     logger.info(f"⏳ 随机延时 {delay_min} 分钟 {delay_sec} 秒")
     time.sleep(delay_min * 60 + delay_sec)
 
-    for attempt in range(1, max_attempts + 1):
-        driver = None
-        ctx = None
-        proxy = ""
-        login_failed = False
+    # 插件钩子：账号开始前（延时之后，避免隧道在延时期间空转）
+    # 必须命名 plugin_ctx：函数内 ctx 已被 RuntimeContext 占用并在循环中重赋值
+    plugin_ctx = PluginContext(account=account, config=config, logger=logger, result=result)
+    if plugin_manager:
+        plugin_manager.call_hook("before_account", plugin_ctx)
 
-        try:
-            attempt_tag = f"（第 {attempt}/{max_attempts} 次尝试）" if attempt > 1 else ""
-            logger.info(f"开始处理账号: {account.username}{attempt_tag}")
-            logger.info("=" * 80)
+    try:
+        for attempt in range(1, max_attempts + 1):
+            driver = None
+            ctx = None
+            proxy = ""
+            login_failed = False
 
-            # 续费意向在流程开头即记录，避免中途异常导致报告误显示「未启用」
-            result.auto_renew_enabled = account.auto_renew
+            try:
+                attempt_tag = f"（第 {attempt}/{max_attempts} 次尝试）" if attempt > 1 else ""
+                logger.info(f"开始处理账号: {account.username}{attempt_tag}")
+                logger.info("=" * 80)
 
-            # 代理解析（环境族）：账号级三态 → 全局开关 → 固定链接 / 节点池策略
-            if proxy_manager:
-                proxy, proxy_desc = proxy_manager.acquire(account)
-                result.proxy_used = proxy or (f"直连（{proxy_desc}）" if proxy_desc else "直连")
-            else:
-                result.proxy_used = "直连"
+                # 续费意向在流程开头即记录，避免中途异常导致报告误显示「未启用」
+                result.auto_renew_enabled = account.auto_renew
 
-            # 环境装配：浏览器档案 → driver → 清理 cdc_ → 运行上下文
-            profile = select_browser_profile(proxy)
-            driver = init_selenium(profile)
-            clean_cdc_markers(driver)
-            ctx = build_runtime_context(config, driver)
-
-            # 执行登录（失败重试一次，规避偶发的渲染/网络抖动）
-            result.login_success = do_login(ctx, account.username, account.password)
-            if not result.login_success:
-                logger.warning("⚠️  登录失败，准备重试一次...")
-                time.sleep(3)
-                result.login_success = do_login(ctx, account.username, account.password)
-            if not result.login_success:
-                result.error_msg = "登录失败"
-                login_failed = True
-            else:
-                # 账号级环境：API 客户端（积分查询 / 自动续费共用，仅按需创建，与浏览器同代理出口）
-                api = None
-                if account.api_key and (config["signin_getpoints_by_api"] or account.auto_renew):
-                    api = RainyunAPI(account.api_key, config, proxy)
-
-                # 签到前积分（API / 页面识别路由属流程决策）
-                result.points_before = query_points(ctx, api)
-
-                # 执行签到（失败重试由 signin_max_retries 控制，只重试结果不确定的情况）
-                sign_outcome = do_sign_in(ctx, result.points_before, config.get("signin_max_retries", 1))
-                result.sign_in_success = sign_outcome["success"]
-                result.already_done = sign_outcome["already_done"]
-                if result.sign_in_success:
-                    # 签到后积分（API 模式先延时等待缓存刷新；今日已签到则无新发放，跳过延时）
-                    result.points_after = query_points(
-                        ctx, api, after=True, previous=result.points_before, already_done=result.already_done
-                    )
-                    # 积分读取失败时对应字段为 0，直接相减会得到巨额负数，故两侧都有效才计算
-                    result.points_earned = (
-                        result.points_after - result.points_before
-                        if result.points_after > 0 and result.points_before > 0 else 0
-                    )
+                # 代理解析（环境族）：账号级三态 → 全局开关 → 固定链接 / 节点池策略
+                if proxy_manager:
+                    proxy, proxy_desc = proxy_manager.acquire(account)
+                    result.proxy_used = proxy or (f"直连（{proxy_desc}）" if proxy_desc else "直连")
                 else:
-                    # 签到失败不中断账号流程：续费只依赖 API 与积分余额，与签到结果无关，
-                    # 服务器到期照样停机，此时更需要续费保命
-                    result.error_msg = sign_outcome["msg"] or "签到失败"
-                    logger.error(f"❌ 签到失败: {result.error_msg}")
+                    result.proxy_used = "直连"
 
-                # 执行自动续费（如果启用；不受签到结果影响，通道路由交由功能族决定）
-                if account.auto_renew:
-                    result.renew_summary = execute_auto_renew(account, config, api=api, ctx=ctx)
+                # 环境装配：浏览器档案 → driver → 清理 cdc_ → 运行上下文
+                profile = select_browser_profile(proxy)
+                driver = init_selenium(profile)
+                clean_cdc_markers(driver)
+                ctx = build_runtime_context(config, driver)
 
-                logger.info(f"✅ 账号 {account.username} 处理完成")
-                return result
+                # 执行登录（失败重试一次，规避偶发的渲染/网络抖动）
+                result.login_success = do_login(ctx, account.username, account.password)
+                if not result.login_success:
+                    logger.warning("⚠️  登录失败，准备重试一次...")
+                    time.sleep(3)
+                    result.login_success = do_login(ctx, account.username, account.password)
+                if not result.login_success:
+                    result.error_msg = "登录失败"
+                    login_failed = True
+                else:
+                    # 账号级环境：API 客户端（积分查询 / 自动续费共用，仅按需创建，与浏览器同代理出口）
+                    api = None
+                    if account.api_key and (config["signin_getpoints_by_api"] or account.auto_renew):
+                        api = RainyunAPI(account.api_key, config, proxy)
 
-        except Exception as e:
-            result.error_msg = f"异常: {str(e)}"
-            logger.error(f"❌ 账号处理异常: {e}", exc_info=True)
+                    # 签到前积分（API / 页面识别路由属流程决策）
+                    result.points_before = query_points(ctx, api)
 
-        finally:
-            # 环境回收（异常路径同样执行，每次尝试独立回收）
-            if driver:
-                try:
-                    driver.quit()
-                    logger.info("🔒 浏览器已关闭")
-                except Exception as e:
-                    logger.warning(f"⚠️  关闭浏览器失败: {e}")
+                    # 执行签到（失败重试由 signin_max_retries 控制，只重试结果不确定的情况）
+                    sign_outcome = do_sign_in(ctx, result.points_before, config.get("signin_max_retries", 1))
+                    result.sign_in_success = sign_outcome["success"]
+                    result.already_done = sign_outcome["already_done"]
+                    if result.sign_in_success:
+                        # 签到后积分（API 模式先延时等待缓存刷新；今日已签到则无新发放，跳过延时）
+                        result.points_after = query_points(
+                            ctx, api, after=True, previous=result.points_before, already_done=result.already_done
+                        )
+                        # 积分读取失败时对应字段为 0，直接相减会得到巨额负数，故两侧都有效才计算
+                        result.points_earned = (
+                            result.points_after - result.points_before
+                            if result.points_after > 0 and result.points_before > 0 else 0
+                        )
+                    else:
+                        # 签到失败不中断账号流程：续费只依赖 API 与积分余额，与签到结果无关，
+                        # 服务器到期照样停机，此时更需要续费保命
+                        result.error_msg = sign_outcome["msg"] or "签到失败"
+                        logger.error(f"❌ 签到失败: {result.error_msg}")
 
-            logger.info("=" * 80)
+                    # 执行自动续费（如果启用；不受签到结果影响，通道路由交由功能族决定）
+                    if account.auto_renew:
+                        result.renew_summary = execute_auto_renew(account, config, api=api, ctx=ctx)
 
-        # 换节点裁定：仅当使用了代理且失败（登录失败/异常），重探针确认节点死亡才换；
-        # 签到等业务失败走确定路径提前返回，不会到达此处
-        if proxy and proxy_manager and attempt < max_attempts and proxy_manager.fail_and_rotate(proxy):
-            logger.warning(f"🔁 代理失效，换节点重试（{attempt}/{max_attempts}）")
-            continue
+                    logger.info(f"✅ 账号 {account.username} 处理完成")
+                    return result
 
-        if login_failed:
-            logger.error("❌ 登录失败，跳过该账号")
-        return result
+            except Exception as e:
+                result.error_msg = f"异常: {str(e)}"
+                logger.error(f"❌ 账号处理异常: {e}", exc_info=True)
+
+            finally:
+                # 环境回收（异常路径同样执行，每次尝试独立回收）
+                if driver:
+                    try:
+                        driver.quit()
+                        logger.info("🔒 浏览器已关闭")
+                    except Exception as e:
+                        logger.warning(f"⚠️  关闭浏览器失败: {e}")
+
+                logger.info("=" * 80)
+
+            # 换节点裁定：仅当使用了代理且失败（登录失败/异常），重探针确认节点死亡才换；
+            # 签到等业务失败走确定路径提前返回，不会到达此处
+            if proxy and proxy_manager and attempt < max_attempts and proxy_manager.fail_and_rotate(proxy):
+                logger.warning(f"🔁 代理失效，换节点重试（{attempt}/{max_attempts}）")
+                continue
+
+            if login_failed:
+                logger.error("❌ 登录失败，跳过该账号")
+            return result
+    finally:
+        # 插件钩子：账号结束（正常 return / 异常路径同样执行一次）
+        if plugin_manager:
+            plugin_manager.call_hook("after_account", plugin_ctx)
 
 
 def main():
@@ -2466,6 +2632,10 @@ def main():
     # 代理环境（环境族）：节点池供给与取用策略，跨账号共享同一池状态
     proxy_manager = ProxyPoolManager(config)
 
+    # 插件环境（环境族）：启动时按配置门禁加载并建表
+    plugin_manager = PluginManager(config)
+    plugin_manager.call_hook("before_all", PluginContext(config=config, logger=logger))
+
     # 存储所有账号的执行结果
     all_results: List[AccountResult] = []
 
@@ -2476,7 +2646,7 @@ def main():
         logger.info("#" * 80)
 
         try:
-            result = sign_in_rainyun(account, config, proxy_manager)
+            result = sign_in_rainyun(account, config, proxy_manager, plugin_manager)
             all_results.append(result)
         except Exception as e:
             logger.error(f"账号 {account.username} 处理失败: {e}")
@@ -2493,6 +2663,12 @@ def main():
             logger.info(f"⏳ 等待 {interval:.1f} 秒后处理下一个账号...")
             time.sleep(interval)
         logger.info("\n\n")
+
+    # 插件钩子：账号循环结束（耗时统计/汇总/通知之前）
+    plugin_manager.call_hook(
+        "after_all",
+        PluginContext(config=config, logger=logger, results=all_results),
+    )
 
     # 计算总耗时
     elapsed_time = time.time() - start_time

@@ -125,6 +125,42 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
 #warn-box ul{margin:0;padding-left:18px;}
 #warn-box li{margin:1px 0;}
 
+/* ===== 插件卡 ===== */
+#plugin-list .plugin-card{border:1px solid var(--border);border-radius:8px;background:#fff;margin-bottom:10px;}
+.plugin-card > summary{padding:10px 14px;font-size:13.5px;list-style:none;cursor:pointer;
+  display:flex;align-items:center;justify-content:space-between;gap:10px;user-select:none;}
+.plugin-card > summary::-webkit-details-marker{display:none;}
+.plugin-card > summary::before{content:"▶";font-size:9px;color:var(--muted);transition:transform .15s;flex:0 0 auto;}
+.plugin-card[open] > summary::before{transform:rotate(90deg);}
+.plugin-card .card-name{font-size:11.5px;color:var(--muted);font-family:Consolas,Menlo,monospace;}
+.plugin-badge{font-size:11px;font-weight:600;padding:1px 8px;border-radius:7px;border:1px solid var(--border);
+  color:var(--muted);background:#f8fafc;white-space:nowrap;}
+.plugin-badge.ok{color:var(--ok);border-color:#bbf7d0;background:#f0fdf4;}
+.plugin-badge.warn{color:var(--warn);border-color:#fde68a;background:#fffbeb;}
+.plugin-badge.bad{color:var(--danger);border-color:#fecaca;background:#fef2f2;}
+.plugin-status{font-size:11.5px;color:var(--muted);}
+.plugin-desc{padding:0 14px;font-size:12px;color:var(--muted);line-height:1.6;}
+.plugin-desc.bad{color:var(--danger);}
+.plugin-body{padding:8px 14px 14px;}
+.plugin-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;}
+.plug-field{display:flex;flex-direction:column;gap:5px;}
+.plug-field .k{font-size:12.5px;font-weight:600;}
+.plug-field .k code{font-weight:400;color:var(--muted);margin-left:4px;}
+.plug-field textarea{min-height:64px;font-size:12px;}
+.plug-field .hint{font-size:11.5px;color:var(--muted);}
+.plug-field textarea.mono{font-family:Consolas,"Courier New",monospace;}
+.plugin-json{width:100%;min-height:110px;font-size:12px;}
+/* ===== 原样保留区 ===== */
+.others{list-style:none;margin:8px 0 0;padding:0;}
+.others li{display:flex;gap:12px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--border);}
+.others li:last-child{border-bottom:none;}
+.others .k{min-width:150px;max-width:40%;word-break:break-all;padding-top:10px;
+  font-family:Consolas,Menlo,monospace;font-size:12px;color:var(--primary-dark);}
+.others li pre{margin:0;flex:1;max-height:160px;overflow:auto;background:var(--code-bg);color:#e2e8f0;
+  font:11.5px/1.5 Consolas,Menlo,monospace;padding:8px 10px;border-radius:6px;white-space:pre-wrap;word-break:break-all;}
+.others button{flex:0 0 auto;}
+#panel-plugins .switch-row{padding:4px 10px;font-size:12.5px;}
+
 /* ===== 导入区 ===== */
 #import-area{min-height:76px;}
 .actions{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap;align-items:center;}
@@ -194,10 +230,36 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
     </div>
   </details>
 
-  <!-- ④ 输出（吸底） -->
+  <!-- ④ 插件配置 -->
+  <details class="panel" id="panel-plugins">
+    <summary>
+      <span class="sum-left">④ 插件配置（plugins）</span>
+      <span class="sum-right">
+        <span id="plugin-count">未发现插件</span>
+        <button class="ghost mini" id="reload-plugins" data-no-toggle title="新增/删除插件文件夹后：先重跑仓库根的 scan-plugins.ps1（或双击「启动配置生成器.vbs」），再点此刷新页面">↻ 刷新清单</button>
+      </span>
+    </summary>
+    <div class="panel-body">
+      <p class="sub">插件来自 <code>RainYun/plugins/&lt;名&gt;/</code> 文件夹（内含 index.py，可附 config-card.js 配置卡片）。「启用」开关写入该插件节的 <code>enabled</code> 字段（true / false）；卡片留空且停用则该节不写入。没有卡片的插件节按 JSON 原样保留。</p>
+      <div id="plugin-list"></div>
+      <div id="plugin-empty-tip" class="sub" style="color:var(--warn);">未发现插件卡片。插件部署到 plugins/ 后，先运行仓库根的 scan-plugins.ps1（或双击「启动配置生成器.vbs」）生成 plugins-manifest.js，再刷新本页面。</div>
+      <details id="plugins-others-wrap" hidden style="margin-top:10px;">
+        <summary style="font-size:12.5px;color:var(--muted);cursor:pointer;">plugins 段原样保留区（没有对应卡片的插件节）</summary>
+        <p class="sub" style="margin-top:6px;">这些插件节没有卡片（未部署 / 无卡片 / 已卸载）。生成时原样写回 plugins 段；不需要的可删除。</p>
+        <ul id="plugins-others-list" class="others"></ul>
+      </details>
+      <details id="top-others-wrap" hidden style="margin-top:10px;">
+        <summary style="font-size:12.5px;color:var(--muted);cursor:pointer;">顶层原样保留区（未识别的顶层字段）</summary>
+        <p class="sub" style="margin-top:6px;">不属于 accounts / 全局配置 / plugins 的顶层字段。生成时原样写回，不丢弃。</p>
+        <ul id="top-others-list" class="others"></ul>
+      </details>
+    </div>
+  </details>
+
+  <!-- ⑤ 输出（吸底） -->
   <section class="out-panel" id="out-panel">
     <div class="out-head">
-      <h2>④ 生成结果</h2>
+      <h2>⑤ 生成结果</h2>
       <div class="mode-bar">
         <label><input type="radio" name="mode" value="smart" checked> 精简（仅非默认值）</label>
         <label><input type="radio" name="mode" value="full"> 完整（所有字段）</label>
@@ -219,6 +281,7 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
   </section>
 </main>
 
+<script src="plugins-manifest.js"></script>
 <script>
 (function () {
   "use strict";
@@ -589,11 +652,41 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
       });
     });
 
+    // 顶层原样保留（未识别字段，生成时写回不丢弃）
+    Object.keys(topOthers).forEach(function (k) {
+      if (out[k] === undefined) out[k] = topOthers[k];
+    });
+
+    // plugins 段：插件卡（enabled 显式布尔 + 内容）+ 无卡片节原样保留
+    var pluginsOut = {};
+    pluginCards.forEach(function (c) {
+      if (!c.result || !c.result.ok) return;   // 有误卡片：warns 提示，该节不写
+      if (!c.enabled && !Object.keys(c.result.value).length) return;   // 空且停用：不写节
+      var section = {};
+      Object.keys(c.result.value).forEach(function (k) { section[k] = c.result.value[k]; });
+      section.enabled = !!c.enabled;   // 显式写布尔：插件侧 enabled 多默认停用，true 必须显式给出
+      pluginsOut[c.name] = section;
+    });
+    Object.keys(pluginsOthers).forEach(function (name) {
+      if (pluginsOut[name] !== undefined) {
+        warns.push('plugins.' + name + ' 在原样保留区有旧值，同时插件卡片也有内容，已以卡片为准（需要旧值请清空该卡片）');
+        return;
+      }
+      pluginsOut[name] = pluginsOthers[name];
+    });
+    if (Object.keys(pluginsOut).length) out.plugins = pluginsOut;
+
+    // 插件卡片错误提示
+    pluginCards.forEach(function (c) {
+      if (c.result && !c.result.ok) warns.push('插件「' + c.name + '」配置有误：' + c.result.error + '，该节未写入');
+    });
+
     // accounts 放最前面，便于查看
     var ordered = { accounts: out.accounts };
     Object.keys(out).forEach(function (k) { if (k !== "accounts") ordered[k] = out[k]; });
 
     $("output").value = JSON.stringify(ordered, null, 2);
+    renderPluginSummary();
 
     // 折叠标题栏计数
     var changed = 0;
@@ -679,6 +772,18 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
         else if (f.type === "select") { if (f.options.indexOf(str(data[f.key])) >= 0) el.value = str(data[f.key]); }
         else el.value = str(data[f.key]);
       });
+
+      // 插件段分流：有卡片 → 填卡；无卡片 / 填充失败 → plugins 原样保留区
+      if (data.plugins !== undefined) {
+        if (!importPlugins(data.plugins)) topOthers.plugins = data.plugins;
+      }
+      // 顶层未识别字段 → 原样保留区（不再丢弃）
+      var known = { accounts: true, plugins: true };
+      eachField(function (f) { known[f.key] = true; });
+      Object.keys(data).forEach(function (k) {
+        if (!known[k] && topOthers[k] === undefined) topOthers[k] = data[k];
+      });
+      renderOthersList();
     }
 
     if (!rawAccounts || !rawAccounts.length) {
@@ -776,9 +881,27 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
   function doReset() {
     if (!confirm("确定清空所有账号与配置吗？")) return;
     accounts = [];
+    pluginsOthers = {};
+    topOthers = {};
+    pluginCards.forEach(function (c) {
+      c.enabled = false;
+      c.touched = false;
+      var cb = c.el.querySelector('[data-plug-toggle]');
+      if (cb) cb.checked = false;
+      if (c.kind === 'form') {
+        c.def.fields.forEach(function (f, i) {
+          var el = c.body.querySelector('[data-idx="' + i + '"]');
+          if (el) el.value = '';
+        });
+      } else if (c.kind === 'json' && c.ta) {
+        c.ta.value = '';
+      }
+    });
     localStorage.removeItem(LS_KEY);
     renderAccounts();
     renderConfig();
+    renderOthersList();
+    renderPluginSummary();
     generate();
   }
 
@@ -791,10 +914,27 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
         if (!el) return;
         vals[f.key] = f.type === "bool" ? el.checked : el.value;
       });
+      // 插件卡状态（custom 卡的动态内容不做恢复，刷新后回到空）
+      var plugState = pluginCards.map(function (c) {
+        var pv = null;
+        if (c.kind === 'form') {
+          pv = {};
+          c.def.fields.forEach(function (f, i) {
+            var el = c.body.querySelector('[data-idx="' + i + '"]');
+            if (el) pv[f.key] = el.value;
+          });
+        } else if (c.kind === 'json' && c.ta) {
+          pv = c.ta.value;
+        }
+        return { name: c.name, enabled: c.enabled, vals: pv };
+      });
       localStorage.setItem(LS_KEY, JSON.stringify({
         accounts: accounts,
         values: vals,
-        mode: document.querySelector("input[name=mode]:checked").value
+        mode: document.querySelector("input[name=mode]:checked").value,
+        plugins: plugState,
+        pluginsOthers: pluginsOthers,
+        topOthers: topOthers
       }));
     } catch (e) { /* 忽略存储异常（隐私模式等） */ }
   }
@@ -826,8 +966,384 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
         var r = document.querySelector("input[name=mode][value=" + data.mode + "]");
         if (r) r.checked = true;
       }
+      // 插件卡状态恢复（load 前插件卡已由 initPluginCards 建好）
+      if (Array.isArray(data.plugins)) {
+        data.plugins.forEach(function (ps) {
+          var card = null;
+          for (var i = 0; i < pluginCards.length; i++) {
+            if (pluginCards[i].name === ps.name) { card = pluginCards[i]; break; }
+          }
+          if (!card) return;
+          card.enabled = !!ps.enabled;
+          var cb = card.el.querySelector('[data-plug-toggle]');
+          if (cb) cb.checked = card.enabled;
+          if (ps.vals === null || ps.vals === undefined) return;
+          if (card.kind === 'form' && isPlainObj(ps.vals)) {
+            card.def.fields.forEach(function (f, i) {
+              var el = card.body.querySelector('[data-idx="' + i + '"]');
+              if (el && ps.vals[f.key] !== undefined) el.value = str(ps.vals[f.key]);
+            });
+            card.touched = true;
+          } else if (card.kind === 'json' && typeof ps.vals === 'string') {
+            card.ta.value = ps.vals;
+            card.touched = true;
+          }
+        });
+      }
+      if (isPlainObj(data.pluginsOthers)) pluginsOthers = data.pluginsOthers;
+      if (isPlainObj(data.topOthers)) topOthers = data.topOthers;
+      renderOthersList();
       return accounts.length > 0;
     } catch (e) { return false; }
+  }
+
+  // ===== 插件卡片（机制移植自 immortal config-builder：PluginCard.define 契约）=====
+  var PLUGIN_FIELD_TYPES = ['text', 'number', 'select', 'lines', 'json'];
+  var pluginCards = [];      // [{name, title, kind, reason, def, enabled, touched, result, el, body, ...}]
+  var pluginsOthers = {};   // plugins 段里没有对应卡片的节（原样保留）
+  var topOthers = {};       // 顶层未识别字段（原样保留，不丢弃）
+
+  function isPlainObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
+
+  function normalizeOptions(options) {
+    if (!Array.isArray(options)) return [];
+    return options.map(function (o) {
+      return isPlainObj(o)
+        ? { value: String(o.value), label: String(o.label !== undefined ? o.label : o.value) }
+        : { value: String(o), label: String(o) };
+    }).filter(function (o) { return o.value !== ''; });
+  }
+
+  // 检查一张卡片定义是否合法。返回错误说明或 null
+  function validateCardDefinition(def) {
+    if (!isPlainObj(def)) return '卡片定义必须是一个对象';
+    var name = def.name;
+    if (typeof name !== 'string' || !name.trim() || name !== name.trim()) return 'name 必须是首尾不带空格的非空字符串';
+    if (def.title !== undefined && typeof def.title !== 'string') return 'title 必须是字符串';
+    if (def.desc !== undefined && typeof def.desc !== 'string') return 'desc 必须是字符串';
+    var hasFields = def.fields !== undefined;
+    var hasCustom = def.custom !== undefined;
+    if (hasFields && hasCustom) return 'fields 和 custom 只能二选一';
+    if (!hasFields && !hasCustom) return '必须提供 fields（声明字段）或 custom（自己渲染）';
+    if (hasFields) {
+      if (!Array.isArray(def.fields) || !def.fields.length) return 'fields 必须是非空数组';
+      var seen = {};
+      for (var i = 0; i < def.fields.length; i++) {
+        var f = def.fields[i];
+        if (!isPlainObj(f)) return 'fields 里的每一项都必须是对象';
+        if (typeof f.key !== 'string' || !f.key.trim()) return '字段缺少 key';
+        if (f.key === 'enabled') return 'enabled 由插件卡的「启用」开关管理，字段里不能再声明它';
+        if (seen[f.key]) return '字段 key 重复：' + f.key;
+        seen[f.key] = true;
+        if (PLUGIN_FIELD_TYPES.indexOf(f.type) < 0) return '字段 ' + f.key + ' 的 type 必须是 ' + PLUGIN_FIELD_TYPES.join(' / ') + ' 之一';
+        if (f.type === 'select' && !normalizeOptions(f.options).length) return 'select 字段 ' + f.key + ' 必须提供非空的 options';
+      }
+    }
+    if (hasCustom) {
+      if (!isPlainObj(def.custom)) return 'custom 必须是对象';
+      if (typeof def.custom.render !== 'function') return 'custom.render 必须是函数';
+      if (typeof def.custom.read !== 'function') return 'custom.read 必须是函数';
+      if (typeof def.custom.fill !== 'function') return 'custom.fill 必须是函数';
+    }
+    return null;
+  }
+
+  // 执行插件的 config-card.js（new Function 注入 PluginCard），取出卡片定义
+  function loadCardDefinition(mod) {
+    if (!mod.cardSource) return { def: null, error: null };
+    var got = null;
+    var count = 0;
+    function collect(def) {
+      count++;
+      if (count > 1) throw new Error('config-card.js 调用了多次 PluginCard.define');
+      got = def;
+    }
+    try {
+      new Function('PluginCard', String(mod.cardSource))({ define: collect });
+    } catch (e) {
+      return { def: null, error: 'config-card.js 执行出错：' + ((e && e.message) || e) };
+    }
+    if (!got) return { def: null, error: 'config-card.js 没有调用 PluginCard.define({...})' };
+    var err = validateCardDefinition(got);
+    if (err) return { def: null, error: '卡片定义不合法：' + err };
+    if (got.name !== mod.name) return { def: null, error: '卡片声明的 name 是「' + got.name + '」，与插件文件夹名「' + mod.name + '」不一致' };
+    return { def: got, error: null };
+  }
+
+  var KIND_LABEL = { form: '表单卡片', custom: '自定义卡片', json: 'JSON 编辑' };
+
+  function buildPluginCard(mod) {
+    var loaded = loadCardDefinition(mod);
+    var card = { name: mod.name, title: mod.name, kind: 'json', reason: loaded.error || '', def: null, enabled: false, touched: false, result: null };
+    if (loaded.def) {
+      card.def = loaded.def;
+      card.title = loaded.def.title || mod.name;
+      card.kind = loaded.def.custom ? 'custom' : 'form';
+    }
+    createPluginCardDom(card);
+    if (card.kind === 'form') renderFormCard(card);
+    else if (card.kind === 'custom') renderCustomCard(card);
+    else renderJsonCard(card);
+    refreshCard(card);
+    return card;
+  }
+
+  function createPluginCardDom(card) {
+    var d = document.createElement('details');
+    d.className = 'plugin-card';
+    d.setAttribute('open', 'open');
+    d.innerHTML =
+      '<summary>' +
+      '  <span style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;flex-wrap:wrap;">' +
+      '    <span class="acc-title" style="font-size:13.5px;">' + esc(card.title) + '</span>' +
+      '    <span class="card-name">' + esc(card.name) + '</span>' +
+      '    <span class="plugin-badge" data-badge></span>' +
+      '  </span>' +
+      '  <span style="display:flex;align-items:center;gap:10px;flex:0 0 auto;">' +
+      '    <span class="plugin-status" data-status></span>' +
+      '    <label class="switch-row" title="写入该插件节 enabled 字段（布尔）">' +
+      '      <span class="f-title">启用</span>' +
+      '      <input type="checkbox" class="switch" data-plug-toggle="' + esc(card.name) + '">' +
+      '    </label>' +
+      '  </span>' +
+      '</summary>' +
+      '<div class="plugin-desc" data-desc></div>' +
+      '<div class="plugin-body" data-body></div>';
+    $('plugin-list').appendChild(d);
+    card.el = d;
+    card.body = d.querySelector('[data-body]');
+    card.descEl = d.querySelector('[data-desc]');
+    card.badgeEl = d.querySelector('[data-badge]');
+    card.statusEl = d.querySelector('[data-status]');
+    d.querySelector('[data-plug-toggle]').addEventListener('change', function () {
+      card.enabled = this.checked;
+      renderPluginSummary();
+      generate();
+    });
+  }
+
+  function plugFieldHtml(f, i) {
+    var attrs = 'data-idx="' + i + '"';
+    var head = '<span class="k">' + esc(f.label || f.key) + ' <code>' + esc(f.key) + '</code></span>';
+    var control;
+    if (f.type === 'select') {
+      control =
+        '<select ' + attrs + '><option value="">' + (f.placeholder ? '默认值：' + esc(f.placeholder) : '默认值') + '</option>' +
+        normalizeOptions(f.options).map(function (o) { return '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>'; }).join('') +
+        '</select>';
+    } else if (f.type === 'lines' || f.type === 'json') {
+      control = '<textarea rows="' + (f.rows || (f.type === 'json' ? 6 : 4)) + '" spellcheck="false" class="mono" ' + attrs +
+        (f.placeholder ? ' placeholder="' + esc(f.placeholder) + '"' : '') + '></textarea>';
+    } else {
+      control = '<input type="text" autocomplete="off" ' + attrs +
+        (f.placeholder ? ' placeholder="' + esc(f.placeholder) + '"' : '') + '>';
+    }
+    return '<label class="plug-field">' + head + control + (f.help ? '<span class="hint">' + esc(f.help) + '</span>' : '') + '</label>';
+  }
+
+  function renderFormCard(card) {
+    setPlugBadge(card, KIND_LABEL.form, 'ok');
+    card.descEl.className = 'plugin-desc';
+    card.descEl.textContent = card.def.desc || ('这里的内容成为配置里 plugins.' + card.name + ' 节的值；留空不写入，由插件使用自己的默认值。');
+    card.body.innerHTML = '<div class="plugin-grid">' + card.def.fields.map(function (f, i) { return plugFieldHtml(f, i); }).join('') + '</div>';
+    card.body.querySelectorAll('[data-idx]').forEach(function (el) {
+      el.addEventListener('input', function () { card.touched = true; refreshCard(card); });
+      el.addEventListener('change', function () { card.touched = true; refreshCard(card); });
+    });
+  }
+
+  function renderJsonCard(card) {
+    setPlugBadge(card, card.reason ? '卡片未加载，退回 JSON 编辑' : '未提供 config-card.js，JSON 编辑', card.reason ? 'bad' : 'warn');
+    card.descEl.className = 'plugin-desc' + (card.reason ? ' bad' : '');
+    card.descEl.textContent = card.reason
+      ? card.reason + '。这里直接编辑 JSON；插件作者修好卡片后重跑 scan-plugins.ps1 再刷新本页面即可。'
+      : ('该插件没有提供 config-card.js，这里直接编辑 JSON；内容原样成为 plugins.' + card.name + ' 节的值。');
+    card.body.innerHTML = '<textarea class="plugin-json mono" spellcheck="false" rows="6" placeholder="留空 = 不写入；需要时填一个 JSON 对象，例如 {}"></textarea>';
+    card.ta = card.body.querySelector('textarea');
+    card.ta.addEventListener('input', function () { card.touched = true; refreshCard(card); });
+  }
+
+  function renderCustomCard(card) {
+    setPlugBadge(card, KIND_LABEL.custom, 'ok');
+    card.descEl.className = 'plugin-desc';
+    card.descEl.textContent = card.def.desc || ('这张卡片由插件自己渲染，内容成为 plugins.' + card.name + ' 节的值。');
+    try {
+      card.def.custom.render(card.body, {
+        name: card.name,
+        changed: function () { card.touched = true; refreshCard(card); }
+      });
+    } catch (e) {
+      card.reason = '卡片渲染出错：' + ((e && e.message) || e);
+      card.kind = 'json';
+      card.body.innerHTML = '';
+      renderJsonCard(card);
+    }
+  }
+
+  function setPlugBadge(card, text, cls) {
+    card.badgeEl.textContent = text;
+    card.badgeEl.className = 'plugin-badge' + (cls ? ' ' + cls : '');
+  }
+
+  // 读取一张卡片的当前配置。永远返回 { ok, value | error }，不抛错
+  function readCard(card) {
+    try {
+      if (card.kind === 'form') {
+        var value = {};
+        card.def.fields.forEach(function (f, i) {
+          var el = card.body.querySelector('[data-idx="' + i + '"]');
+          var s = String(el ? el.value : '').trim();
+          if (s === '') return;
+          if (f.type === 'number') {
+            if (!/^-?\d+(\.\d+)?$/.test(s)) throw new Error('「' + (f.label || f.key) + '」不是数字：' + s);
+            value[f.key] = Number(s);
+          } else if (f.type === 'lines') {
+            value[f.key] = s.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+          } else if (f.type === 'json') {
+            try { value[f.key] = JSON.parse(s); }
+            catch (e2) { throw new Error('「' + (f.label || f.key) + '」不是合法 JSON：' + e2.message); }
+          } else {
+            value[f.key] = s;
+          }
+        });
+        return { ok: true, value: value };
+      }
+      if (card.kind === 'custom') {
+        var r = card.def.custom.read();
+        if (!isPlainObj(r)) throw new Error('read() 必须返回 { ok: true, value } 或 { ok: false, error }');
+        if (r.ok === false) return { ok: false, error: String(r.error || '未知错误') };
+        return { ok: true, value: r.value };
+      }
+      var js = card.ta.value.trim();
+      if (!js) return { ok: true, value: {} };
+      return { ok: true, value: JSON.parse(js) };
+    } catch (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    }
+  }
+
+  // 把导入的插件节填进卡片（enabled 已被剥离）。失败返回原因
+  function fillCard(card, section) {
+    try {
+      if (card.kind === 'form') {
+        card.def.fields.forEach(function (f, i) {
+          var el = card.body.querySelector('[data-idx="' + i + '"]');
+          if (!el) return;
+          var v = section[f.key];
+          if (v === undefined || v === null) el.value = '';
+          else if (f.type === 'lines') el.value = Array.isArray(v) ? v.join('\n') : String(v);
+          else if (f.type === 'json') el.value = JSON.stringify(v, null, 2);
+          else el.value = typeof v === 'object' ? JSON.stringify(v) : String(v);
+        });
+      } else if (card.kind === 'custom') {
+        card.def.custom.fill(section);
+      } else {
+        card.ta.value = Object.keys(section).length ? JSON.stringify(section, null, 2) : '';
+      }
+      return null;
+    } catch (e) {
+      return '卡片填充失败：' + ((e && e.message) || e);
+    }
+  }
+
+  function refreshCard(card) {
+    card.result = readCard(card);
+    if (card.kind === 'json' && card.result.ok && !isPlainObj(card.result.value)) {
+      card.result = { ok: false, error: '必须是 JSON 对象' };
+    }
+    if (card.result.ok) {
+      card.statusEl.textContent = Object.keys(card.result.value).length ? '✓ 有效' : '空（不写入）';
+      card.statusEl.style.color = 'var(--ok)';
+    } else {
+      card.statusEl.textContent = '✕ 有误';
+      card.statusEl.style.color = 'var(--danger)';
+    }
+    renderPluginSummary();
+    generate();
+  }
+
+  // ---------- 插件清单 / 原样保留区 ----------
+  function renderPluginSummary() {
+    $('plugin-empty-tip').style.display = pluginCards.length ? 'none' : 'block';
+    var on = pluginCards.filter(function (c) { return c.enabled; }).length;
+    $('plugin-count').textContent = pluginCards.length
+      ? pluginCards.length + ' 个插件，启用 ' + on
+      : '未发现插件';
+  }
+
+  function renderOthersList() {
+    renderOneOthers('plugins-others-wrap', 'plugins-others-list', pluginsOthers, function (key) {
+      delete pluginsOthers[key];
+      renderOthersList();
+      generate();
+    });
+    renderOneOthers('top-others-wrap', 'top-others-list', topOthers, function (key) {
+      delete topOthers[key];
+      renderOthersList();
+      generate();
+    });
+  }
+
+  function renderOneOthers(wrapId, listId, obj, onDelete) {
+    var keys = Object.keys(obj);
+    $(wrapId).hidden = keys.length === 0;
+    var ul = $(listId);
+    ul.innerHTML = '';
+    keys.forEach(function (key) {
+      var li = document.createElement('li');
+      var k = document.createElement('span');
+      k.className = 'k';
+      k.textContent = key;
+      var pre = document.createElement('pre');
+      pre.textContent = JSON.stringify(obj[key], null, 2);
+      var btn = document.createElement('button');
+      btn.className = 'danger mini';
+      btn.type = 'button';
+      btn.textContent = '删除';
+      btn.addEventListener('click', function () { onDelete(key); });
+      li.appendChild(k);
+      li.appendChild(pre);
+      li.appendChild(btn);
+      ul.appendChild(li);
+    });
+  }
+
+  // ---------- 插件初始化（manifest 由仓库根 scan-plugins.ps1 生成）----------
+  function initPluginCards() {
+    pluginCards = [];
+    var m = window.RAINYUN_PLUGINS_MANIFEST;
+    if (m && m.ok === true && Array.isArray(m.plugins)) {
+      m.plugins.forEach(function (mod) {
+        if (!mod || typeof mod.name !== 'string' || !mod.hasIndex) return;
+        pluginCards.push(buildPluginCard(mod));
+      });
+    }
+    renderPluginSummary();
+    renderOthersList();
+  }
+
+  // ---------- 导入：plugins 段分流（有卡 → 卡片；无卡/填充失败 → 原样保留）----------
+  function importPlugins(pluginsObj) {
+    if (!isPlainObj(pluginsObj)) return false;
+    Object.keys(pluginsObj).forEach(function (name) {
+      var section = pluginsObj[name];
+      var card = null;
+      for (var i = 0; i < pluginCards.length; i++) {
+        if (pluginCards[i].name === name) { card = pluginCards[i]; break; }
+      }
+      if (!card || !isPlainObj(section)) { pluginsOthers[name] = section; return; }
+      var rest = Object.assign({}, section);
+      var enabled = rest.enabled === true;   // 节里 enabled:true → 开；false / 缺省 → 关
+      delete rest.enabled;
+      var err = fillCard(card, rest);
+      if (err) { pluginsOthers[name] = section; return; }
+      card.enabled = enabled;
+      var cb = card.el.querySelector('[data-plug-toggle]');
+      if (cb) cb.checked = enabled;
+      card.touched = true;
+    });
+    renderOthersList();
+    return true;
   }
 
   // ===== 事件绑定 =====
@@ -903,6 +1419,7 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
   $("download-btn").addEventListener("click", doDownload);
   $("reset-btn").addEventListener("click", doReset);
   $("import-btn").addEventListener("click", doImport);
+  $("reload-plugins").addEventListener("click", function () { location.reload(); });
   $("file-btn").addEventListener("click", function () { $("file-input").click(); });
   $("file-input").addEventListener("change", function () {
     if (this.files && this.files[0]) doImportFile(this.files[0]);
@@ -911,6 +1428,7 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
 
   // ===== 初始化 =====
   renderConfig();
+  initPluginCards();
   var restored = load();
   renderAccounts();
   if (!restored && accounts.length === 0) {
