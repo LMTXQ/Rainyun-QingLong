@@ -32,6 +32,10 @@ _backup_*/
 # 生成器扫描产物（scan-plugins.ps1 动态生成）
 RainYun/builder/plugins-manifest.js
 
+# 插件目录：默认忽略，仅保留模板；需要开源的插件用 git add -f 单独加入
+RainYun/plugins/*
+!RainYun/plugins/_template/
+
 # IDE
 .vscode/
 .idea/
