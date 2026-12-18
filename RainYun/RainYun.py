@@ -23,6 +23,7 @@
               execute_auto_renew / sign_in_rainyun / main
 """
 import atexit
+import base64
 import importlib.util
 import json
 import logging
@@ -32,8 +33,10 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
+from urllib.parse import unquote, urlsplit
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import List, Dict, Tuple, Optional, Callable
@@ -640,10 +643,12 @@ def proxy_requests_dict(proxy: str) -> dict:
 
 def precheck_proxy(proxy: str, timeout: float = PROXY_PRECHECK_TIMEOUT) -> bool:
     """TCP 预筛：快速过滤连不上端口的废节点（仅初筛，能建 CONNECT 隧道才算数）"""
-    host, _, port = proxy.split("://", 1)[-1].partition(":")
-    port = port.split("/")[0]
     try:
-        with socket.create_connection((host, int(port)), timeout=timeout):
+        parts = urlsplit(str(proxy or "").strip())
+        host, port = parts.hostname, parts.port
+        if not host or not port:
+            return False
+        with socket.create_connection((host, port), timeout=timeout):
             return True
     except (OSError, ValueError):
         return False
@@ -950,6 +955,150 @@ def _ensure_display():
         logger.warning("   - 未找到 Xvfb，Chrome 可能无法启动（需安装 xvfb）")
 
 
+class _AuthForwardProxy:
+    """本地无认证转发代理：Chrome 连 127.0.0.1 上的本代理，由本代理向上游补 Proxy-Authorization
+
+    Chrome 的 --proxy-server 不接受带账号密码的代理串（会收到 407），
+    因此带认证的 http 代理先经本转发器，Chrome 侧看到的是无认证代理。
+    """
+
+    def __init__(self, upstream: str):
+        parts = urlsplit(upstream)
+        self.upstream_host = parts.hostname
+        self.upstream_port = parts.port
+        cred = f"{unquote(parts.username or '')}:{unquote(parts.password or '')}"
+        self._auth_line = b"Proxy-Authorization: Basic " + base64.b64encode(cred.encode("utf-8"))
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(64)
+        self.port = self._sock.getsockname()[1]
+        self._stop = threading.Event()
+        threading.Thread(target=self._accept_loop, daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+    def _accept_loop(self):
+        self._sock.settimeout(1.0)
+        while not self._stop.is_set():
+            try:
+                client, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle, args=(client,), daemon=True).start()
+
+    @staticmethod
+    def _recv_headers(sock):
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > 65536:
+                break
+        head, _, rest = data.partition(b"\r\n\r\n")
+        return head, rest
+
+    @staticmethod
+    def _pipe(src, dst):
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    def _handle(self, client):
+        upstream = None
+        try:
+            client.settimeout(30)
+            head, rest = self._recv_headers(client)
+            if not head:
+                return
+            lines = head.split(b"\r\n")
+            request_line = lines[0]
+            # 去掉客户端可能自带的认证头，统一换成上游凭据
+            headers = [
+                l for l in lines[1:]
+                if l and not l.lower().startswith(b"proxy-authorization:")
+            ]
+            headers.append(self._auth_line)
+            out = request_line + b"\r\n" + b"\r\n".join(headers) + b"\r\n\r\n"
+
+            upstream = socket.create_connection((self.upstream_host, self.upstream_port), timeout=15)
+            upstream.settimeout(None)
+            client.settimeout(None)
+            upstream.sendall(out + rest)
+
+            if request_line.upper().startswith(b"CONNECT"):
+                up_head, up_rest = self._recv_headers(upstream)
+                client.sendall(up_head + b"\r\n\r\n" + up_rest)
+                if b" 200" not in up_head.split(b"\r\n")[0]:
+                    return
+
+            t = threading.Thread(target=self._pipe, args=(client, upstream), daemon=True)
+            t.start()
+            self._pipe(upstream, client)
+            t.join(timeout=5)
+        except OSError:
+            pass
+        finally:
+            for s in (client, upstream):
+                if s:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+
+
+_auth_forward_proxies: List[_AuthForwardProxy] = []
+
+
+def _stop_auth_forward_proxies():
+    while _auth_forward_proxies:
+        try:
+            _auth_forward_proxies.pop().stop()
+        except Exception:
+            pass
+
+
+atexit.register(_stop_auth_forward_proxies)
+
+
+def _prepare_browser_proxy(proxy: str) -> str:
+    """带凭据的 http 代理 → 启动本地无认证转发，返回 Chrome 用的 --proxy-server 值
+
+    无凭据或非 http 上游按原样返回。
+    """
+    parts = urlsplit(proxy)
+    if parts.username is None or parts.password is None:
+        return proxy
+    if parts.scheme.lower() != "http" or not parts.hostname or not parts.port:
+        logger.warning(f"⚠️  代理 {proxy} 不支持本地认证转发，按原样传给 Chrome（可能 407）")
+        return proxy
+    _stop_auth_forward_proxies()
+    forwarder = _AuthForwardProxy(proxy)
+    _auth_forward_proxies.append(forwarder)
+    local = f"http://127.0.0.1:{forwarder.port}"
+    logger.info(f"   - 代理认证: 上游 {parts.hostname}:{parts.port}，本地无认证转发 {local}")
+    return local
+
+
 def init_selenium(profile: BrowserProfile):
     """环境族 · 浏览器环境：按档案装配 Selenium 驱动（青龙面板专用）
 
@@ -977,8 +1126,9 @@ def init_selenium(profile: BrowserProfile):
 
     # 代理出口（档案数据决定；浏览器与 API 请求共用同一出口）
     if profile.proxy:
-        ops.add_argument(f"--proxy-server={profile.proxy}")
-        logger.info(f"   - 已配置代理: {profile.proxy}")
+        proxy_server = _prepare_browser_proxy(profile.proxy)
+        ops.add_argument(f"--proxy-server={proxy_server}")
+        logger.info(f"   - 已配置代理: {proxy_server}")
 
     logger.info("   - 不做 UA 伪装（保持 Chrome 原生 UA）")
 
@@ -2637,6 +2787,7 @@ def sign_in_rainyun(account: Account, config: dict,
                         logger.info("🔒 浏览器已关闭")
                     except Exception as e:
                         logger.warning(f"⚠️  关闭浏览器失败: {e}")
+                _stop_auth_forward_proxies()
 
                 logger.info("=" * 80)
 

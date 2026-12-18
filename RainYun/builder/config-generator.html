@@ -772,6 +772,7 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
         else if (f.type === "select") { if (f.options.indexOf(str(data[f.key])) >= 0) el.value = str(data[f.key]); }
         else el.value = str(data[f.key]);
       });
+      syncProxyVisibility();
 
       // 插件段分流：有卡片 → 填卡；无卡片 / 填充失败 → plugins 原样保留区
       if (data.plugins !== undefined) {
@@ -961,6 +962,7 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
           if (f.type === "bool") el.checked = !!data.values[f.key];
           else el.value = str(data.values[f.key]);
         });
+        syncProxyVisibility();
       }
       if (data.mode) {
         var r = document.querySelector("input[name=mode][value=" + data.mode + "]");
@@ -989,6 +991,7 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
             card.touched = true;
           }
         });
+        pluginCards.forEach(refreshCard);
       }
       if (isPlainObj(data.pluginsOthers)) pluginsOthers = data.pluginsOthers;
       if (isPlainObj(data.topOthers)) topOthers = data.topOthers;
@@ -1341,6 +1344,7 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
       var cb = card.el.querySelector('[data-plug-toggle]');
       if (cb) cb.checked = enabled;
       card.touched = true;
+      refreshCard(card);
     });
     renderOthersList();
     return true;
