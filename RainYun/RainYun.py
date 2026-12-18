@@ -2190,9 +2190,11 @@ def pick_reward_button(ctx: RuntimeContext, timeout: int = 15):
 
     优先精确命中「500 积分」（SIGNIN_REWARD_TEXT）；匹配不到时回退弹窗内
     首个可用奖励按钮，使站点调整文案或档位时不至于直接失败。
+    按钮文字可能晚于按钮出现，故持续轮询到截止时间，只有始终匹配不到才回退。
     """
     deadline = time.time() + timeout
     fallback = None
+    seen_texts = []
     wanted = SIGNIN_REWARD_TEXT.replace(" ", "")
     while time.time() < deadline:
         try:
@@ -2200,21 +2202,30 @@ def pick_reward_button(ctx: RuntimeContext, timeout: int = 15):
                 By.CSS_SELECTOR, "button.daily-check-in__reward")
         except Exception:
             buttons = []
+        current_texts = []
         for btn in buttons:
             try:
                 if not btn.is_displayed() or not btn.is_enabled():
                     continue
-                text = (btn.text or "").replace(" ", "")
+                raw = btn.text or ""
+                text = raw.replace(" ", "")
+                current_texts.append(raw.strip())
                 if wanted in text:
                     return btn, True
                 if fallback is None:
                     fallback = btn
             except Exception:
                 continue
-        if fallback is not None:
-            break
+        if current_texts:
+            seen_texts = current_texts
         time.sleep(0.5)
-    return (fallback, False) if fallback is not None else (None, False)
+    if fallback is not None:
+        logger.info(
+            f"   未匹配到「{SIGNIN_REWARD_TEXT}」，弹窗按钮文字: "
+            f"{' | '.join(seen_texts) if seen_texts else '（文字为空）'}"
+        )
+        return fallback, False
+    return None, False
 
 
 # ===== 功能族 · 报告与通知 =====
