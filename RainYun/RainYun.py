@@ -2498,6 +2498,19 @@ def do_login(ctx: RuntimeContext, username: str, password: str) -> bool:
         logger.info(f"   当前页面标题: {ctx.driver.title}")
         logger.info(f"   当前页面URL: {ctx.driver.current_url}")
 
+        # 已是登录态时（如 Cookie 判定回退后实际仍有效），登录页会自动跳到控制台，
+        # 此时登录表单永远不会出现，直接按登录成功处理，避免等表单超时误报失败
+        redirect_deadline = time.time() + 3
+        while time.time() < redirect_deadline:
+            if "/auth/login" not in ctx.driver.current_url:
+                break
+            if ctx.driver.find_elements(By.NAME, "login-field"):
+                break
+            time.sleep(0.3)
+        if "/auth/login" not in ctx.driver.current_url and "dashboard" in ctx.driver.current_url:
+            logger.info("✅ 已处于登录态（自动跳转控制台），无需重复登录")
+            return True
+
         logger.info("⏳ 等待登录表单元素加载...")
         username_elem = ctx.wait.until(EC.visibility_of_element_located((By.NAME, "login-field")))
         password_elem = ctx.wait.until(EC.visibility_of_element_located((By.NAME, "login-password")))
@@ -2876,10 +2889,15 @@ def sign_in_rainyun(account: Account, config: dict,
                 ctx = build_runtime_context(config, driver)
 
                 # 登录：优先尝试本地 Cookie 免密（只省登录与登录 Cap，签到 Cap 照常）；
-                # Cookie 缺失/损坏/失效（跳回登录页）时静默回退账号密码登录
+                # Cookie 缺失/损坏/失效（停在登录页）时静默回退账号密码登录
                 cookie_login = False
                 if config.get("cookie_cache", True) and load_cookies(driver, account.username):
                     driver.get(URL_EARN)
+                    # 页面可能先落到 /auth/login 再由前端跳回，需等待离开登录页再判定，
+                    # 否则会把有效 Cookie 误判为失效（日志实测出现过）
+                    verify_deadline = time.time() + 5
+                    while time.time() < verify_deadline and "/auth/login" in driver.current_url:
+                        time.sleep(0.5)
                     if "/auth/login" not in driver.current_url:
                         logger.info("✅ Cookie 有效，免密登录成功")
                         cookie_login = True
