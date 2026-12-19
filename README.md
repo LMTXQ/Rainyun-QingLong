@@ -194,6 +194,8 @@ apt update && apt install -y chromium chromium-driver xvfb
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `signin_max_retries` | `1` | 签到重试次数（不含首次），仅对「无法确认领取结果」重试；需绑定/实名、网络受限这类确定失败不重试 |
+| `account_retry_rounds` | `0` | 账号级重跑轮数：全部账号跑完后，对可重试的失败账号（登录失败、超时、签到结果不确定）再跑几轮；`0` = 关闭 |
+| `account_retry_wait` | `60` | 账号级重跑的两轮之间等待秒数 |
 | `daily_reward` | `"points"` | 每日签到奖励档位：`points` = 500 积分；`lottery` = 抽奖券。按按钮文案关键词（去空格包含匹配）选择，匹配不到回退首个可用档位；非法值告警并按 `points` 处理 |
 
 **代理**

@@ -124,6 +124,10 @@ class AccountResult:
     already_done: bool = False
     # 该账号本次实际使用的代理出口：代理串 / 直连（附原因）；供汇总报告展示
     proxy_used: str = ""
+    # 账号级重跑：失败是否值得再跑一轮（需绑定/实名、服务端拒绝、IP 限制为 False）
+    retryable: bool = True
+    # 已重跑轮数（0 = 首轮即完成）
+    retry_count: int = 0
 
     def is_success(self) -> bool:
         """是否成功"""
@@ -233,6 +237,9 @@ class Config:
         # 签到流程重试次数（不含首次），仅在「无法确认领取结果」时重试，
         # 需绑定/实名、网络受限这类确定失败不重试
         "signin_max_retries": 1,
+        # 账号级重跑：全部账号跑完后，对可重试的失败账号再跑几轮（0 = 关闭）
+        "account_retry_rounds": 0,
+        "account_retry_wait": 60,
         # 签到奖励档位：points = 500 积分（默认），lottery = 抽奖券
         "daily_reward": "points",
 
@@ -307,6 +314,16 @@ class Config:
                 merged_config[key] = val
             withdraw_target = str(merged_config.get("withdraw_target", "alipay") or "").strip().lower()
             merged_config["withdraw_target"] = withdraw_target or "alipay"
+            # 账号级重跑：轮数、轮间等待必须为非负整数
+            for key in ("account_retry_rounds", "account_retry_wait"):
+                try:
+                    val = int(merged_config.get(key))
+                    if val < 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    logger.warning(f"⚠️  {key} 配置无效（{merged_config.get(key)!r}），按默认值 {self.DEFAULT_CONFIG[key]} 处理")
+                    val = self.DEFAULT_CONFIG[key]
+                merged_config[key] = val
 
             # 代理状态行（开关与供给来源一目了然；代理串含账号密码，需脱敏）
             if merged_config["proxy_enabled"]:
@@ -333,6 +350,11 @@ class Config:
                     f" / 响应上限: {merged_config['proxy_max_response_time']}秒\n"
                 )
 
+            if merged_config["account_retry_rounds"] > 0:
+                account_retry_desc = f"{merged_config['account_retry_rounds']} 轮（轮间等待 {merged_config['account_retry_wait']} 秒）"
+            else:
+                account_retry_desc = "关闭"
+
             config_log = (
                 f"{('=' * 80)}\n"
                 "\n  ✅ 配置加载成功\n"
@@ -345,6 +367,7 @@ class Config:
                 f"       积分汇率: {merged_config['points_to_cny_rate']} 积分 = 1 元\n"
                 "  ⚙️  签到\n"
                 f"       签到重试: {merged_config['signin_max_retries']} 次（仅结果不确定时）\n"
+                f"       账号重跑: {account_retry_desc}\n"
                 f"       奖励档位: {SIGNIN_REWARD_LABELS[merged_config['daily_reward']]}\n"
                 "  ⚙️  续费\n"
                 f"       续费通道: {merged_config['renew_channel']}\n"
@@ -2486,11 +2509,12 @@ def generate_summary_report(results: List[AccountResult], config: dict) -> str:
         lines.append(f"\n【账号 {idx}】 {result.username}")
         lines.append(f"  代理: {result.proxy_used or '直连'}")
 
+        retry_tag = f"（重跑 {result.retry_count} 轮后成功）" if result.retry_count > 0 else ""
         if result.is_success():
             if result.already_done:
-                lines.append("  状态: ✅ 今日已签到（本次无新增）")
+                lines.append(f"  状态: ✅ 今日已签到（本次无新增）{retry_tag}")
             else:
-                lines.append("  状态: ✅ 成功")
+                lines.append(f"  状态: ✅ 成功{retry_tag}")
             if result.points_after > 0:
                 # 读取失败一侧为 -1 或 0，直接拼接会显示成 "-1 → 43284" 这类无效数据
                 if result.points_before > 0:
@@ -2498,7 +2522,8 @@ def generate_summary_report(results: List[AccountResult], config: dict) -> str:
                 else:
                     lines.append(f"  积分: 签到前未读到 → {result.points_after}")
         else:
-            lines.append("  状态: ❌ 失败")
+            retry_tag = f"（已重跑 {result.retry_count} 轮）" if result.retry_count > 0 else ""
+            lines.append(f"  状态: ❌ 失败{retry_tag}")
             lines.append(f"  原因: {result.error_msg}")
 
         # 续费独立于签到结果，失败账号同样可能已完成续费，需一并展示
@@ -2778,6 +2803,8 @@ def _do_sign_in_once(ctx: RuntimeContext, points_before: int = -1) -> dict:
             if not solve_cap_captcha(ctx):
                 logger.error("❌ 人机验证失败")
                 outcome["msg"] = "人机验证失败"
+                # 人机验证失败多为求解/渲染抖动，属于结果不确定类失败，纳入内层重试与账号级重跑
+                outcome["retryable"] = True
                 return outcome
 
             # 等待签到结果
@@ -3001,12 +3028,14 @@ def execute_withdraw(ctx: RuntimeContext, api: RainyunAPI = None) -> str:
 
 def sign_in_rainyun(account: Account, config: dict,
                     proxy_manager: Optional[ProxyPoolManager] = None,
-                    plugin_manager: Optional[PluginManager] = None) -> AccountResult:
+                    plugin_manager: Optional[PluginManager] = None,
+                    is_retry: bool = False) -> AccountResult:
     """流程族 · 账号流程：解析代理 → 装配环境 → 登录 → 积分 → 签到 → 积分 → 续费 → 清理
 
     失败策略：登录失败重试 1 次，仍失败则记录并跳过该账号；
     使用代理时，失败后经重探针裁定节点死亡才换节点重试（最多 proxy_retry_per_account 次），
     业务失败（密码错、验证码不过）不换节点；资源回收在每次尝试的 finally 中完成。
+    is_retry=True 表示账号级重跑，跳过开头随机延时（轮间已等待）。
 
     Returns:
         账号执行结果
@@ -3014,11 +3043,12 @@ def sign_in_rainyun(account: Account, config: dict,
     result = AccountResult(username=account.username)
     max_attempts = 1 + max(0, int(config.get("proxy_retry_per_account", 2)))
 
-    # 随机延时（流程策略：错峰执行，仅一次；换节点重试不重复延时）
-    delay_min = random.randint(0, config["max_delay"])
-    delay_sec = random.randint(0, 60)
-    logger.info(f"⏳ 随机延时 {delay_min} 分钟 {delay_sec} 秒")
-    time.sleep(delay_min * 60 + delay_sec)
+    # 随机延时（流程策略：错峰执行，仅首轮；换节点重试、账号级重跑不重复延时）
+    if not is_retry:
+        delay_min = random.randint(0, config["max_delay"])
+        delay_sec = random.randint(0, 60)
+        logger.info(f"⏳ 随机延时 {delay_min} 分钟 {delay_sec} 秒")
+        time.sleep(delay_min * 60 + delay_sec)
 
     # 插件钩子：账号开始前（延时之后，避免隧道在延时期间空转）
     # 必须命名 plugin_ctx：函数内 ctx 已被 RuntimeContext 占用并在循环中重赋值
@@ -3084,6 +3114,7 @@ def sign_in_rainyun(account: Account, config: dict,
                 if not result.login_success:
                     result.error_msg = "登录失败"
                     login_failed = True
+                    result.retryable = True
                 else:
                     # 账号级环境：API 客户端（积分查询 / 自动续费共用，仅按需创建，与浏览器同代理出口）
                     api = None
@@ -3111,6 +3142,8 @@ def sign_in_rainyun(account: Account, config: dict,
                         # 签到失败不中断账号流程：续费只依赖 API 与积分余额，与签到结果无关，
                         # 服务器到期照样停机，此时更需要续费保命
                         result.error_msg = sign_outcome["msg"] or "签到失败"
+                        # 仅结果不确定类失败值得账号级重跑；需绑定/实名、服务端拒绝、IP 限制不重跑
+                        result.retryable = bool(sign_outcome.get("retryable", True))
                         logger.error(f"❌ 签到失败: {result.error_msg}")
 
                     # 执行自动续费（如果启用；不受签到结果影响，通道路由交由功能族决定）
@@ -3187,26 +3220,23 @@ def main():
 
     plugin_manager.call_hook("before_all", PluginContext(config=config, logger=logger))
 
-    # 存储所有账号的执行结果
-    all_results: List[AccountResult] = []
+    # 存储所有账号的执行结果（按账号位置固定，重跑结果覆盖原位置）
+    all_results: List[AccountResult] = [AccountResult(username=a.username) for a in accounts]
 
-    # 依次处理每个账号
-    for idx, account in enumerate(accounts, 1):
+    def run_account(idx: int, account: Account, is_retry: bool) -> AccountResult:
+        """执行单个账号并返回结果（异常同样记录为失败结果）"""
         logger.info("#" * 80)
-        logger.info(f"第 {idx}/{len(accounts)} 个账号")
+        logger.info(f"第 {idx}/{len(accounts)} 个账号" + ("（重跑）" if is_retry else ""))
         logger.info("#" * 80)
-
         try:
-            result = sign_in_rainyun(account, config, proxy_manager, plugin_manager)
-            all_results.append(result)
+            return sign_in_rainyun(account, config, proxy_manager, plugin_manager, is_retry=is_retry)
         except Exception as e:
             logger.error(f"账号 {account.username} 处理失败: {e}")
-            # 即使失败也要记录结果
-            failed_result = AccountResult(
-                username=account.username,
-                error_msg=f"未知异常: {str(e)}"
-            )
-            all_results.append(failed_result)
+            return AccountResult(username=account.username, error_msg=f"未知异常: {str(e)}")
+
+    # 第一轮：依次处理每个账号
+    for idx, account in enumerate(accounts, 1):
+        all_results[idx - 1] = run_account(idx, account, is_retry=False)
 
         # 账号间间隔
         if idx < len(accounts):
@@ -3214,6 +3244,31 @@ def main():
             logger.info(f"⏳ 等待 {interval:.1f} 秒后处理下一个账号...")
             time.sleep(interval)
         logger.info("\n\n")
+
+    # 账号级重跑：只重跑可重试的失败账号，结果覆盖原位置，最多 account_retry_rounds 轮
+    retry_rounds = max(0, int(config.get("account_retry_rounds", 0)))
+    retry_wait = max(0, int(config.get("account_retry_wait", 60)))
+    for round_no in range(1, retry_rounds + 1):
+        retry_indices = [
+            i for i, r in enumerate(all_results)
+            if not r.is_success() and r.retryable
+        ]
+        if not retry_indices:
+            break
+        logger.info("=" * 80)
+        logger.info(f"🔁 第 {round_no}/{retry_rounds} 轮账号重跑：{len(retry_indices)} 个失败账号，等待 {retry_wait} 秒")
+        logger.info("=" * 80)
+        if retry_wait > 0:
+            time.sleep(retry_wait)
+        for pos, i in enumerate(retry_indices, 1):
+            account = accounts[i]
+            all_results[i] = run_account(i + 1, account, is_retry=True)
+            all_results[i].retry_count = round_no
+            if pos < len(retry_indices):
+                interval = random.uniform(3, 6)
+                logger.info(f"⏳ 等待 {interval:.1f} 秒后处理下一个账号...")
+                time.sleep(interval)
+            logger.info("\n\n")
 
     # 插件钩子：账号循环结束（耗时统计/汇总/通知之前）
     plugin_manager.call_hook(

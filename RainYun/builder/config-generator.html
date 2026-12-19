@@ -306,6 +306,8 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
     points_to_cny_rate: 2000,
     signin_getpoints_by_api: true,
     signin_max_retries: 1,
+    account_retry_rounds: 0,
+    account_retry_wait: 60,
     daily_reward: "points",
     proxy_enabled: false,
     proxy_url: "",
@@ -369,6 +371,8 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
         optionLabels: { "points": "500 积分", "lottery": "抽奖券" }, span: 12,
         desc: "按按钮文案关键词（去空格包含匹配）选择奖励；匹配不到回退首个可用档位，非法值按 500 积分处理" },
       { key: "signin_max_retries", label: "签到重试次数", type: "int", min: 0, span: 6, desc: "仅对「无法确认领取结果」的失败重试；需绑定/实名、网络受限这类确定失败不重试" },
+      { key: "account_retry_rounds", label: "账号重跑轮数", type: "int", min: 0, span: 6, desc: "全部账号跑完后对可重试的失败账号再跑几轮（登录失败/超时/签到结果不确定）；0 = 关闭" },
+      { key: "account_retry_wait", label: "重跑轮间等待（秒）", type: "int", min: 0, span: 6, desc: "账号级重跑两轮之间的等待秒数" },
       { key: "points_to_cny_rate", label: "积分兑人民币汇率", type: "int", min: 1, span: 6, desc: "多少积分 = 1 元，用于日志显示" },
       { key: "signin_getpoints_by_api", label: "用 API 获取积分", type: "bool", span: 12, desc: "开启后签到积分走 API 查询（需配置 API Key，否则积分显示为 0）" }
     ]}
