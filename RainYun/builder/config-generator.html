@@ -299,9 +299,14 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
     renew_threshold_days: 3,
     min_points_reserve: 5000,
     renew_channel: "api",
+    withdraw_enabled: false,
+    withdraw_points: 60000,
+    withdraw_min_points: 60000,
+    withdraw_target: "alipay",
     points_to_cny_rate: 2000,
     signin_getpoints_by_api: true,
     signin_max_retries: 1,
+    daily_reward: "points",
     proxy_enabled: false,
     proxy_url: "",
     proxy_pool: [],
@@ -334,6 +339,12 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
       { key: "renew_threshold_days", label: "触发阈值（天）", type: "int", min: 0, span: 6, desc: "剩余天数 ≤ 该值时触发续费" },
       { key: "min_points_reserve", label: "最低保留积分", type: "int", min: 0, span: 6, desc: "续费后积分不得低于该值" }
     ]},
+    { key: "withdraw", name: "💸 自动提现", fields: [
+      { key: "withdraw_enabled", label: "启用自动提现", type: "bool", span: 12, desc: "资金类操作，默认关闭。续费之后用剩余积分提交提现，复用已登录浏览器会话；每个账号每次运行最多提交一次" },
+      { key: "withdraw_points", label: "每次提现积分", type: "int", min: 1, span: 4, desc: "单次提交的提现积分数" },
+      { key: "withdraw_min_points", label: "触发门槛（积分）", type: "int", min: 1, span: 4, desc: "当前积分达到该值才提现，否则跳过" },
+      { key: "withdraw_target", label: "提现渠道", type: "str", span: 4, desc: "如 alipay / wechat" }
+    ]},
     { key: "proxy", name: "🛡 代理", subs: [
       { name: "总开关", fields: [
         { key: "proxy_enabled", label: "启用代理", type: "bool", span: 12, desc: "全局总开关；关闭时走全局的账号全部直连（账号级 off / 独立代理不受影响）" }
@@ -354,6 +365,9 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
       ]}
     ]},
     { key: "other", name: "⚙️ 其他", fields: [
+      { key: "daily_reward", label: "签到奖励档位", type: "select", options: ["points", "lottery"],
+        optionLabels: { "points": "500 积分", "lottery": "抽奖券" }, span: 12,
+        desc: "按按钮文案关键词（去空格包含匹配）选择奖励；匹配不到回退首个可用档位，非法值按 500 积分处理" },
       { key: "signin_max_retries", label: "签到重试次数", type: "int", min: 0, span: 6, desc: "仅对「无法确认领取结果」的失败重试；需绑定/实名、网络受限这类确定失败不重试" },
       { key: "points_to_cny_rate", label: "积分兑人民币汇率", type: "int", min: 1, span: 6, desc: "多少积分 = 1 元，用于日志显示" },
       { key: "signin_getpoints_by_api", label: "用 API 获取积分", type: "bool", span: 12, desc: "开启后签到积分走 API 查询（需配置 API Key，否则积分显示为 0）" }

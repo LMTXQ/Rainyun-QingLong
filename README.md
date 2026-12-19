@@ -178,11 +178,23 @@ apt update && apt install -y chromium chromium-driver xvfb
 | `min_points_reserve` | `5000` | 续费后积分不得低于该值 |
 | `renew_channel` | `api` | 续费通道：`api` = 开放 API（需 API Key，缺失时回退浏览器通道）；`browser` = 复用已登录页面（**暂未实现**） |
 
+**自动提现**
+
+> 资金类操作，默认关闭。在自动续费之后执行，复用已登录浏览器会话（Cookie + CSRF，不走开放 API）；每个账号每次运行最多提交一次，失败只记日志。
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `withdraw_enabled` | `false` | 提现总开关 |
+| `withdraw_points` | `60000` | 每次提现积分数 |
+| `withdraw_min_points` | `60000` | 当前积分达到该值才提现，否则跳过 |
+| `withdraw_target` | `"alipay"` | 提现渠道（`alipay` / `wechat` 等） |
+
 **签到**
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `signin_max_retries` | `1` | 签到重试次数（不含首次），仅对「无法确认领取结果」重试；需绑定/实名、网络受限这类确定失败不重试 |
+| `daily_reward` | `"points"` | 每日签到奖励档位：`points` = 500 积分；`lottery` = 抽奖券。按按钮文案关键词（去空格包含匹配）选择，匹配不到回退首个可用档位；非法值告警并按 `points` 处理 |
 
 **代理**
 

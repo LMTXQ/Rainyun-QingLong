@@ -31,6 +31,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -65,7 +66,15 @@ except ImportError as e:
 # 雨云站点与页面常量（页面改版时优先检查这里）
 URL_LOGIN = "https://app.rainyun.com/auth/login"
 URL_EARN = "https://app.rainyun.com/account/reward/earn"
-SIGNIN_REWARD_TEXT = "500 积分"   # 签到弹窗中优先选择的奖励文案
+# 签到奖励档位（daily_reward 配置）：按钮文案关键词（去空格后包含匹配）与日志显示名
+SIGNIN_REWARD_KEYWORDS = {
+    "points": ("500积分",),              # 500 积分
+    "lottery": ("抽奖券", "抽奖"),        # 抽奖券 ×1
+}
+SIGNIN_REWARD_LABELS = {
+    "points": "500 积分",
+    "lottery": "抽奖券",
+}
 
 # 签到入口 badge 文案关键词组（classify_checkin_button 消费）
 DONE_KEYWORDS = ("已完成", "已签到", "已领取", "已领取奖励", "今日已领取")
@@ -107,6 +116,8 @@ class AccountResult:
     points_earned: int = 0
     auto_renew_enabled: bool = False
     renew_summary: str = ""
+    withdraw_enabled: bool = False
+    withdraw_summary: str = ""
     error_msg: str = ""
     # 今日在进入流程前就已处于已签到状态（或验证阶段读到「今日已签到」），
     # 用于在通知里区分「本次新领取」与「今日已签到」，避免重复计为新收益
@@ -209,6 +220,12 @@ class Config:
         "min_points_reserve": 5000,
         "renew_channel": "api",              # 续费通道：api=开放 API / browser=已登录页面（后者待实现）
 
+        # 提现配置（全局默认值；默认关闭，资金操作需显式开启）
+        "withdraw_enabled": False,           # 提现总开关
+        "withdraw_points": 60000,            # 每次提现积分
+        "withdraw_min_points": 60000,        # 当前积分达到该值才提现
+        "withdraw_target": "alipay",         # 提现渠道（alipay / wechat ...）
+
         # 其他配置
         "points_to_cny_rate": 2000,  # 积分与RMB转换汇率
         "signin_getpoints_by_api": True,  # 签到时是否启动api获取积分余额（需配置），开启后关闭界面识别获取
@@ -216,6 +233,8 @@ class Config:
         # 签到流程重试次数（不含首次），仅在「无法确认领取结果」时重试，
         # 需绑定/实名、网络受限这类确定失败不重试
         "signin_max_retries": 1,
+        # 签到奖励档位：points = 500 积分（默认），lottery = 抽奖券
+        "daily_reward": "points",
 
         # 代理配置（全局默认值；账号可用第 6 位字段覆盖，见 parse_accounts）
         "proxy_enabled": False,              # 全局代理总开关
@@ -268,6 +287,26 @@ class Config:
             merged_config["signin_getpoints_by_api"] = self._as_bool(merged_config["signin_getpoints_by_api"])
             merged_config["proxy_enabled"] = self._as_bool(merged_config["proxy_enabled"])
             merged_config["cookie_cache"] = self._as_bool(merged_config.get("cookie_cache", True))
+            # 签到奖励档位校验：仅认 points / lottery，其他值告警并按默认 points
+            daily_reward = str(merged_config.get("daily_reward", "points") or "").strip().lower()
+            if daily_reward not in SIGNIN_REWARD_KEYWORDS:
+                if daily_reward:
+                    logger.warning(f"⚠️  daily_reward 配置无效（{merged_config.get('daily_reward')!r}），按默认 500 积分处理")
+                daily_reward = "points"
+            merged_config["daily_reward"] = daily_reward
+            # 提现配置归一化：开关布尔化，积分数必须为正整数，渠道去空白转小写
+            merged_config["withdraw_enabled"] = self._as_bool(merged_config.get("withdraw_enabled", False))
+            for key in ("withdraw_points", "withdraw_min_points"):
+                try:
+                    val = int(merged_config.get(key))
+                    if val <= 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    logger.warning(f"⚠️  {key} 配置无效（{merged_config.get(key)!r}），按默认值 {self.DEFAULT_CONFIG[key]} 处理")
+                    val = self.DEFAULT_CONFIG[key]
+                merged_config[key] = val
+            withdraw_target = str(merged_config.get("withdraw_target", "alipay") or "").strip().lower()
+            merged_config["withdraw_target"] = withdraw_target or "alipay"
 
             # 代理状态行（开关与供给来源一目了然；代理串含账号密码，需脱敏）
             if merged_config["proxy_enabled"]:
@@ -306,12 +345,25 @@ class Config:
                 f"       积分汇率: {merged_config['points_to_cny_rate']} 积分 = 1 元\n"
                 "  ⚙️  签到\n"
                 f"       签到重试: {merged_config['signin_max_retries']} 次（仅结果不确定时）\n"
+                f"       奖励档位: {SIGNIN_REWARD_LABELS[merged_config['daily_reward']]}\n"
                 "  ⚙️  续费\n"
                 f"       续费通道: {merged_config['renew_channel']}\n"
                 f"       续费天数: {merged_config['renew_days']}天\n"
                 f"       续费阈值: 剩余{merged_config['renew_threshold_days']}天时触发\n"
                 f"       保留积分: {merged_config['min_points_reserve']} 分\n"
-                "  ⚙️  代理\n"
+                "  ⚙️  提现\n"
+                + (
+                    f"       总开关: ✅ 开启\n"
+                    f"       提现积分: {merged_config['withdraw_points']} 分\n"
+                    f"       触发门槛: 积分达到 {merged_config['withdraw_min_points']} 分才提现\n"
+                    f"       提现渠道: {merged_config['withdraw_target']}\n"
+                    if merged_config["withdraw_enabled"] else
+                    "       总开关: ⏭️  关闭（以下参数不生效）\n"
+                    f"       提现积分: {merged_config['withdraw_points']} 分\n"
+                    f"       触发门槛: {merged_config['withdraw_min_points']} 分\n"
+                    f"       提现渠道: {merged_config['withdraw_target']}\n"
+                )
+                + "  ⚙️  代理\n"
                 f"{proxy_line}"
                 "  ⚙️  API\n"
                 f"       接口地址: {merged_config['api_base_url']}\n"
@@ -1143,13 +1195,22 @@ def init_selenium(profile: BrowserProfile):
     ops.add_argument("--disable-renderer-backgrounding")
     logger.info("   - 已禁用后台定时器节流（保障人机验证脚本运行）")
 
-    # 青龙面板固定路径
-    driver_path = "/usr/bin/chromedriver"
-    if not os.path.exists(driver_path):
-        logger.error(f"❌ 未找到 chromedriver: {driver_path}")
+    # 青龙面板多路径查找（现有 /usr/bin 优先，本地候选，不联网、不读环境变量）
+    driver_candidates = ("/usr/bin/chromedriver", "/usr/local/bin/chromedriver")
+    driver_path = None
+    for candidate in driver_candidates:
+        if os.path.isfile(candidate):
+            driver_path = candidate
+            break
+    if not driver_path:
+        driver_path = shutil.which("chromedriver")
+    if not driver_path:
+        logger.error(f"❌ 未找到 chromedriver，已检查: {', '.join(driver_candidates)}, PATH")
         logger.error("请在青龙终端执行：apt update && apt install -y chromium chromium-driver xvfb")
         logger.error("注意：chromium 与 chromium-driver 版本必须一致，可用 --version 核对")
-        raise FileNotFoundError(f"chromedriver not found at {driver_path}")
+        raise FileNotFoundError(
+            f"chromedriver not found in {', '.join(driver_candidates)} or PATH"
+        )
 
     logger.info(f"   - ChromeDriver 路径: {driver_path}")
 
@@ -2320,16 +2381,21 @@ def wait_sign_in_result(ctx: RuntimeContext, points_before: int = -1) -> dict:
 
 
 def pick_reward_button(ctx: RuntimeContext, timeout: int = 15):
-    """定位签到弹窗里的奖励按钮，返回 (元素, 是否命中优先档位)
+    """定位签到弹窗里的奖励按钮，返回 (元素, 是否命中配置档位)
 
-    优先精确命中「500 积分」（SIGNIN_REWARD_TEXT）；匹配不到时回退弹窗内
+    按配置 daily_reward 对应的关键词（去空格后包含匹配）：
+    points → 500积分；lottery → 抽奖券/抽奖。匹配不到时回退弹窗内
     首个可用奖励按钮，使站点调整文案或档位时不至于直接失败。
     按钮文字可能晚于按钮出现，故持续轮询到截止时间，只有始终匹配不到才回退。
     """
     deadline = time.time() + timeout
     fallback = None
     seen_texts = []
-    wanted = SIGNIN_REWARD_TEXT.replace(" ", "")
+    reward_choice = ctx.config.get("daily_reward", "points")
+    if reward_choice not in SIGNIN_REWARD_KEYWORDS:
+        reward_choice = "points"
+    keywords = SIGNIN_REWARD_KEYWORDS[reward_choice]
+    reward_label = SIGNIN_REWARD_LABELS[reward_choice]
     while time.time() < deadline:
         try:
             buttons = ctx.driver.find_elements(
@@ -2344,7 +2410,7 @@ def pick_reward_button(ctx: RuntimeContext, timeout: int = 15):
                 raw = btn.text or ""
                 text = raw.replace(" ", "")
                 current_texts.append(raw.strip())
-                if wanted in text:
+                if any(k in text for k in keywords):
                     return btn, True
                 if fallback is None:
                     fallback = btn
@@ -2355,7 +2421,7 @@ def pick_reward_button(ctx: RuntimeContext, timeout: int = 15):
         time.sleep(0.5)
     if fallback is not None:
         logger.info(
-            f"   未匹配到「{SIGNIN_REWARD_TEXT}」，弹窗按钮文字: "
+            f"   未匹配到「{reward_label}」，弹窗按钮文字: "
             f"{' | '.join(seen_texts) if seen_texts else '（文字为空）'}"
         )
         return fallback, False
@@ -2443,6 +2509,15 @@ def generate_summary_report(results: List[AccountResult], config: dict) -> str:
                     lines.append(f"    {line}")
         else:
             lines.append("  自动续费: ⏭️  未启用")
+
+        # 提现同样独立于签到结果
+        if result.withdraw_enabled:
+            lines.append("  自动提现: ✅ 已启用")
+            if result.withdraw_summary:
+                for line in result.withdraw_summary.splitlines():
+                    lines.append(f"    {line}")
+        else:
+            lines.append("  自动提现: ⏭️  未启用")
 
     lines.append("\n" + "=" * 20)
     lines.append(f"📅 执行时间: {time.strftime('%Y-%m-%d %H:%M:%S')}")
@@ -2686,7 +2761,7 @@ def _do_sign_in_once(ctx: RuntimeContext, points_before: int = -1) -> dict:
             ctx.driver.execute_script("arguments[0].scrollIntoView({block:'center'});", sign_btn)
             sign_btn.click()
 
-            # 选择今日奖励：优先 500 积分，匹配不到则回退首个可用奖励，
+            # 选择今日奖励：按 daily_reward 配置匹配，匹配不到则回退首个可用奖励，
             # 避免站点调整文案或档位后直接超时失败
             logger.info("⏳ 等待奖励选择弹窗...")
             reward_btn, reward_matched = pick_reward_button(ctx)
@@ -2694,7 +2769,8 @@ def _do_sign_in_once(ctx: RuntimeContext, points_before: int = -1) -> dict:
                 logger.error("❌ 签到弹窗里没有可用的奖励按钮")
                 outcome["msg"] = "签到弹窗里没有可用的奖励按钮"
                 return outcome
-            logger.info(f"🎁 选择奖励: {SIGNIN_REWARD_TEXT if reward_matched else '回退首个可用档位'}")
+            reward_label = SIGNIN_REWARD_LABELS.get(ctx.config.get("daily_reward", "points"), SIGNIN_REWARD_LABELS["points"])
+            logger.info(f"🎁 选择奖励: {reward_label if reward_matched else '回退首个可用档位'}")
             reward_btn.click()
 
             # 处理 Cap 人机验证
@@ -2758,7 +2834,6 @@ def query_points(ctx: RuntimeContext, api: Optional[RainyunAPI], *, after: bool 
     """
     config = ctx.config
     rate = config.get("points_to_cny_rate") or 2000
-    phase = "签到后" if after else "签到前"
 
     if config["signin_getpoints_by_api"]:
         if api is None:
@@ -2768,19 +2843,19 @@ def query_points(ctx: RuntimeContext, api: Optional[RainyunAPI], *, after: bool 
             if after and not already_done:
                 logger.info("⏳ 签到完成后延时 1 分钟 等待后台服务器缓存更新！")
                 time.sleep(60)
-            logger.info(f"🔍 正在获取{phase}积分...")
+            logger.info("🔍 正在获取当前积分...")
             points = api.get_user_points()
             if after:
                 logger.info(f"💰 当前积分: {points} (本次获得 {points - previous} 分)")
                 logger.info(f"💵 约合人民币: {points / rate:.2f} 元")
             else:
-                logger.info(f"💰 {phase}积分: {points} （约 {points / rate:.2f} 元）")
+                logger.info(f"💰 当前积分: {points} （约 {points / rate:.2f} 元）")
             return points
         except Exception as e:
-            logger.warning(f"⚠️  获取{phase}积分失败: {e}")
+            logger.warning(f"⚠️  获取当前积分失败: {e}")
             return 0
 
-    logger.info(f"🔍 正在获取{phase}积分...")
+    logger.info("🔍 正在获取当前积分...")
     return read_points_page(ctx, navigate=True)
 
 
@@ -2833,6 +2908,97 @@ def execute_auto_renew(account: Account, config: dict,
         return f"续费失败: {str(e)}"
 
 
+def _browser_api_post(ctx: RuntimeContext, path: str, payload: dict) -> dict:
+    """功能族 · 浏览器会话内 POST 接口（带 Cookie 与 X-CSRF-Token，不依赖 API Key）
+
+    请求脚本照参考项目 Adamcssy19 的 api_post 实现；Selenium 没有 DrissionPage 的
+    run_js 可直接等待 promise，故外层用 execute_async_script 包装。
+
+    Returns:
+        {"status": HTTP 状态码（-1 表示请求异常）, "body": 解析后的 JSON 或文本}
+    """
+    base_url = str(ctx.config.get("api_base_url") or "https://api.v2.rainyun.com").rstrip("/")
+    url = f"{base_url}{path}"
+    if "app.rainyun.com" not in (ctx.driver.current_url or ""):
+        ctx.driver.get(URL_EARN)
+        time.sleep(1)
+
+    script = """
+        var done = arguments[arguments.length - 1];
+        var url = arguments[0];
+        var payload = arguments[1];
+        (async () => {
+            try {
+                const csrf = (document.cookie.match(/X-CSRF-Token=([^;]+)/)||[])[1] || '';
+                const r = await fetch(url, {
+                    method:'POST', credentials:'include',
+                    headers: {'content-type':'application/json','X-CSRF-Token':csrf},
+                    body: JSON.stringify(payload)
+                });
+                const t = await r.text();
+                try { done({status: r.status, body: JSON.parse(t)}); }
+                catch(e) { done({status: r.status, body: t}); }
+            } catch(e) { done({status: -1, body: String(e)}); }
+        })();
+    """
+    try:
+        return ctx.driver.execute_async_script(script, url, payload or {}) or {
+            "status": -1, "body": "空响应"
+        }
+    except Exception as e:
+        return {"status": -1, "body": str(e)}
+
+
+def execute_withdraw(ctx: RuntimeContext, api: RainyunAPI = None) -> str:
+    """流程族 · 自动提现：续费之后用剩余积分提交提现申请
+
+    提现请求照参考项目 Adamcssy19：浏览器会话内 fetch（Cookie + X-CSRF-Token），
+    不走开放 API；积分读取复用本项目 query_points（按 signin_getpoints_by_api 路由）。
+    失败只记日志不影响主流程。
+    保护：当前积分需达到 withdraw_min_points，且提现后余额不得低于 min_points_reserve。
+    """
+    logger.info("=" * 60)
+    logger.info("💸 开始执行自动提现检查")
+
+    config = ctx.config
+    points = int(config.get("withdraw_points", 60000))
+    min_points = int(config.get("withdraw_min_points", 60000))
+    reserve = int(config.get("min_points_reserve", 5000))
+    target = config.get("withdraw_target", "alipay")
+
+    try:
+        # 当前积分（续费后的最新余额）
+        current = query_points(ctx, api)
+        if current <= 0:
+            msg = f"积分读取失败或为 0（{current}），跳过提现"
+            logger.warning(f"⚠️  {msg}")
+            return f"提现跳过: {msg}"
+
+        if current < min_points:
+            msg = f"积分不足（当前 {current} < 门槛 {min_points}），跳过提现"
+            logger.info(f"⏭️  {msg}")
+            return f"提现跳过: {msg}"
+        if current - points < reserve:
+            msg = f"提现后余额将低于保留积分（{current} - {points} < {reserve}），跳过提现"
+            logger.info(f"⏭️  {msg}")
+            return f"提现跳过: {msg}"
+
+        # 提交提现（每个账号每次运行只提交一次）
+        resp = _browser_api_post(ctx, "/user/reward/withdraw", {"points": points, "target": target})
+        body = resp.get("body")
+        if isinstance(body, dict) and body.get("code") == 200:
+            msg = f"提现申请已提交（{points} 积分 → {target}）"
+            logger.info(f"✅ {msg}")
+            return msg
+        msg = body.get("message") if isinstance(body, dict) else body
+        logger.warning(f"⚠️  提现失败: {msg}")
+        return f"提现失败: {msg}"
+
+    except Exception as e:
+        logger.error(f"❌ 自动提现异常: {e}", exc_info=True)
+        return f"提现失败: {str(e)}"
+
+
 def sign_in_rainyun(account: Account, config: dict,
                     proxy_manager: Optional[ProxyPoolManager] = None,
                     plugin_manager: Optional[PluginManager] = None) -> AccountResult:
@@ -2874,6 +3040,7 @@ def sign_in_rainyun(account: Account, config: dict,
 
                 # 续费意向在流程开头即记录，避免中途异常导致报告误显示「未启用」
                 result.auto_renew_enabled = account.auto_renew
+                result.withdraw_enabled = bool(config.get("withdraw_enabled"))
 
                 # 代理解析（环境族）：账号级三态 → 全局开关 → 固定链接 / 节点池策略
                 if proxy_manager:
@@ -2949,6 +3116,11 @@ def sign_in_rainyun(account: Account, config: dict,
                     # 执行自动续费（如果启用；不受签到结果影响，通道路由交由功能族决定）
                     if account.auto_renew:
                         result.renew_summary = execute_auto_renew(account, config, api=api, ctx=ctx)
+
+                    # 执行自动提现（如果启用；续费之后只用剩余积分，不受签到结果影响）
+                    if config.get("withdraw_enabled"):
+                        result.withdraw_enabled = True
+                        result.withdraw_summary = execute_withdraw(ctx, api=api)
 
                     logger.info(f"✅ 账号 {account.username} 处理完成")
                     return result
