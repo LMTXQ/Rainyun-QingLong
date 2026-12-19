@@ -2743,7 +2743,15 @@ def _do_sign_in_once(ctx: RuntimeContext, points_before: int = -1) -> dict:
     try:
         logger.info("=" * 60)
         logger.info(f"🌐 访问赚取积分页: {URL_EARN}")
-        ctx.driver.get(URL_EARN)
+        # 页面加载超时单独捕获，避免与下方「签到元素定位超时」混为一谈
+        try:
+            ctx.driver.get(URL_EARN)
+        except TimeoutException:
+            logger.error("❌ 签到页加载超时（页面未在超时内加载完成）")
+            logger.error(f"   当前页面URL: {ctx.driver.current_url}")
+            logger.error(f"   当前页面标题: {ctx.driver.title}")
+            outcome["msg"] = "签到页加载超时"
+            return outcome
         ctx.driver.implicitly_wait(5)
 
         logger.info(f"   当前页面URL: {ctx.driver.current_url}")
