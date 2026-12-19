@@ -290,6 +290,7 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
   var DEFAULTS = {
     timeout: 20,
     max_delay: 5,
+    cookie_cache: true,
     api_base_url: "https://api.v2.rainyun.com",
     api_request_timeout: 10,
     api_max_retries: 3,
@@ -316,7 +317,8 @@ details.group > .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px
   var GROUPS = [
     { key: "basic", name: "🛠 基础", fields: [
       { key: "timeout", label: "页面超时（秒）", type: "int", min: 1, span: 6, desc: "Selenium 等待页面元素的超时时间" },
-      { key: "max_delay", label: "最大随机延时（分钟）", type: "int", min: 0, span: 6, desc: "每个账号签到前的随机延时上限，另叠加 0–60 秒" }
+      { key: "max_delay", label: "最大随机延时（分钟）", type: "int", min: 0, span: 6, desc: "每个账号签到前的随机延时上限，另叠加 0–60 秒" },
+      { key: "cookie_cache", label: "Cookie 缓存免密登录", type: "bool", span: 12, desc: "登录成功后按账号保存 Cookie，下次免密登录（只省登录与登录 Cap，签到 Cap 照常）；失效自动回退密码登录" }
     ]},
     { key: "api", name: "🌐 API", fields: [
       { key: "api_base_url", label: "API 地址", type: "str", span: 12, desc: "雨云 API 基础地址" },

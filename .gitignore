@@ -17,6 +17,7 @@ temp/
 # 敏感信息
 .env
 cookies.json
+cookies/
 *.log
 
 # 本地草稿

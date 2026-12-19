@@ -163,6 +163,7 @@ apt update && apt install -y chromium chromium-driver xvfb
 | --- | --- | --- |
 | `timeout` | `20` | 页面元素等待超时（秒） |
 | `max_delay` | `5` | 每个账号签到前的随机延时上限（分钟），另叠加 0–60 秒随机秒数 |
+| `cookie_cache` | `true` | 登录成功后按账号保存 Cookie 到脚本同目录 `cookies/`，下次免密登录（只省登录与登录 Cap，签到 Cap 照常）；Cookie 失效/缺失时自动回退密码登录 |
 
 **API 与续费**
 

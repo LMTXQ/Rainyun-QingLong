@@ -24,6 +24,7 @@
 """
 import atexit
 import base64
+import hashlib
 import importlib.util
 import json
 import logging
@@ -194,6 +195,7 @@ class Config:
         # 基础配置
         "timeout": 20,
         "max_delay": 5,
+        "cookie_cache": True,         # Cookie 缓存免密登录（只省登录与登录 Cap；失效自动回退密码登录）
 
         # API配置
         "api_base_url": "https://api.v2.rainyun.com",
@@ -265,6 +267,7 @@ class Config:
             # 布尔归一化：下游只消费 bool，不再回调 Config 解释字段
             merged_config["signin_getpoints_by_api"] = self._as_bool(merged_config["signin_getpoints_by_api"])
             merged_config["proxy_enabled"] = self._as_bool(merged_config["proxy_enabled"])
+            merged_config["cookie_cache"] = self._as_bool(merged_config.get("cookie_cache", True))
 
             # 代理状态行（开关与供给来源一目了然；代理串含账号密码，需脱敏）
             if merged_config["proxy_enabled"]:
@@ -297,6 +300,7 @@ class Config:
                 "  ⚙️  基础\n"
                 f"       页面超时: {merged_config['timeout']}秒\n"
                 f"       最大延时: {merged_config['max_delay']}分钟\n"
+                f"       Cookie 缓存: {'开启（免密登录，失效自动回退）' if merged_config['cookie_cache'] else '关闭'}\n"
                 "  ⚙️  积分\n"
                 f"       积分检测: {'API请求' if merged_config['signin_getpoints_by_api'] else '本地识别'}\n"
                 f"       积分汇率: {merged_config['points_to_cny_rate']} 积分 = 1 元\n"
@@ -1216,6 +1220,86 @@ def clean_cdc_markers(driver):
         logger.warning(f"⚠️  cdc_ 清理后仍有 {cdc_left} 个残留（可能为不可配置属性，删除无效）")
 
 
+# ===== 环境族 · Cookie 缓存环境 =====
+
+# 脚本同目录下 cookies/，已加入 .gitignore；文件按账号哈希命名，不落明文账号
+COOKIE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies")
+
+
+def _cookie_path(username: str) -> str:
+    """环境族 · Cookie 缓存：按账号哈希定位文件"""
+    digest = hashlib.sha256(str(username).encode("utf-8")).hexdigest()[:16]
+    return os.path.join(COOKIE_DIR, f"{digest}.json")
+
+
+def save_cookies(driver, username: str) -> None:
+    """环境族 · Cookie 缓存：登录成功后保存当前站点 Cookie（原子写入，失败仅告警）"""
+    tmp_path = ""
+    try:
+        cookies = driver.get_cookies()
+        if not cookies:
+            logger.warning("   ⚠️  未获取到 Cookie，跳过缓存保存")
+            return
+        os.makedirs(COOKIE_DIR, exist_ok=True)
+        path = _cookie_path(username)
+        # 先写临时文件再原子替换：配置中同账号重复出现时不会互相截断
+        tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(cookies, f, ensure_ascii=False)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+        logger.info(f"   💾 已保存 Cookie 缓存（{len(cookies)} 条）")
+    except Exception as e:
+        logger.warning(f"   ⚠️  保存 Cookie 缓存失败（忽略）: {e}")
+        try:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+
+
+def load_cookies(driver, username: str) -> bool:
+    """环境族 · Cookie 缓存：把本地 Cookie 写入浏览器（返回是否至少写入一条）
+
+    仅表示 Cookie 已就位，是否仍处于登录态由流程族访问站点后判定。
+    """
+    path = _cookie_path(username)
+    if not os.path.exists(path):
+        logger.info("   未找到 Cookie 缓存，走账号密码登录")
+        return False
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            cookies = json.load(f)
+        if not isinstance(cookies, list) or not cookies:
+            logger.warning("   ⚠️  Cookie 缓存为空或格式无效，走账号密码登录")
+            return False
+        # add_cookie 要求当前页面属于目标域，先访问站点首页
+        driver.get("https://app.rainyun.com/")
+        added = 0
+        for cookie in cookies:
+            if not isinstance(cookie, dict):
+                continue
+            item = dict(cookie)
+            if "expiry" in item:
+                try:
+                    item["expiry"] = int(item["expiry"])
+                except (TypeError, ValueError):
+                    item.pop("expiry", None)
+            try:
+                driver.add_cookie(item)
+                added += 1
+            except Exception:
+                pass
+        if added == 0:
+            logger.warning("   ⚠️  本地 Cookie 全部写入失败，走账号密码登录")
+            return False
+        logger.info(f"   已加载本地 Cookie 缓存（{added}/{len(cookies)} 条）")
+        return True
+    except Exception as e:
+        logger.warning(f"   ⚠️  读取 Cookie 缓存失败，走账号密码登录: {e}")
+        return False
+
+
 def build_runtime_context(config: dict, driver: webdriver.Chrome) -> RuntimeContext:
     """环境族 · 运行上下文装配：显式等待 + RuntimeContext"""
     return RuntimeContext(
@@ -1257,6 +1341,50 @@ def solve_cap_captcha(ctx: RuntimeContext) -> bool:
             f"worker数={min(worker_info.get('cores') or 8, 2)}"
         )
 
+        def _move_pointer(driver, x, y):
+            """用 CDP 把真实鼠标指针移到视口坐标 (x, y)；只移动不点击，异常静默跳过"""
+            try:
+                driver.execute_cdp_cmd(
+                    "Input.dispatchMouseEvent",
+                    {"type": "mouseMoved", "x": int(x), "y": int(y), "button": "none", "buttons": 0},
+                )
+                time.sleep(0.12)
+            except Exception as e:
+                logger.warning(f"   鼠标移动跳过: {e}")
+
+        def _warmup_mouse(driver):
+            """点击前在页面中下部做少量真实鼠标移动（参考 chizw 做法）
+
+            Cap 会采集行为特征，零鼠标位移的 JS 点击容易被判定为脚本触发。
+            落点取视口中下部，避开顶部导航栏（hover 导航项可能弹出下拉遮挡组件）。
+            只做移动、不做点击，任何异常都不影响后续 JS 点击。
+            """
+            try:
+                vp = driver.execute_script(
+                    "return {w: window.innerWidth||0, h: window.innerHeight||0};"
+                ) or {}
+                width = int(vp.get("w") or 1280)
+                height = int(vp.get("h") or 900)
+                for _ in range(random.randint(2, 3)):
+                    x = random.randint(int(width * 0.25), max(int(width * 0.25) + 1, int(width * 0.70)))
+                    y = random.randint(int(height * 0.45), max(int(height * 0.45) + 1, int(height * 0.75)))
+                    _move_pointer(driver, x, y)
+            except Exception as e:
+                logger.warning(f"   鼠标预热移动跳过: {e}")
+
+        def trigger_state(driver):
+            """探测触发按钮状态；就绪时返回视口中心坐标（getBoundingClientRect 已是视口坐标，不加 scrollY）"""
+            return driver.execute_script(
+                "const w=document.querySelector('cap-widget');"
+                "if(!w||!w.shadowRoot) return {state:'no-widget'};"
+                "const t=w.shadowRoot.querySelector('.captcha-trigger');"
+                "if(!t) return {state:'no-trigger'};"
+                "if(t.hasAttribute('disabled')) return {state:'disabled'};"
+                "const r=t.getBoundingClientRect();"
+                "if(r.width<=0||r.height<=0) return {state:'invisible'};"
+                "return {state:'ready', x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2)};"
+            ) or {"state": "no-widget"}
+
         def click_trigger(driver):
             """点击 .captcha-trigger；未就绪返回 disabled"""
             return driver.execute_script(
@@ -1269,18 +1397,24 @@ def solve_cap_captcha(ctx: RuntimeContext) -> bool:
                 "return 'clicked';"
             )
 
-        # 轮询等待触发按钮就绪（最多 10 秒），就绪后点击
+        # 点击前先晃动鼠标，避免零位移 JS 点击被判定为脚本触发
+        _warmup_mouse(ctx.driver)
+
+        # 轮询等待触发按钮就绪（最多 10 秒），就绪后先把鼠标移到按钮上，再走 JS 点击
         clicked = False
         last_state = None
         deadline = time.time() + 10
         while time.time() < deadline:
-            last_state = click_trigger(ctx.driver)
-            if last_state == "clicked":
-                clicked = True
-                break
+            info = trigger_state(ctx.driver)
+            last_state = info.get("state")
             if last_state == "no-widget":
                 logger.warning("   验证组件已消失，跳过点击")
                 return True
+            if last_state == "ready":
+                _move_pointer(ctx.driver, info.get("x", 0), info.get("y", 0))
+                if click_trigger(ctx.driver) == "clicked":
+                    clicked = True
+                    break
             time.sleep(0.4)
 
         if not clicked:
@@ -2741,12 +2875,27 @@ def sign_in_rainyun(account: Account, config: dict,
                 clean_cdc_markers(driver)
                 ctx = build_runtime_context(config, driver)
 
-                # 执行登录（失败重试一次，规避偶发的渲染/网络抖动）
-                result.login_success = do_login(ctx, account.username, account.password)
-                if not result.login_success:
-                    logger.warning("⚠️  登录失败，准备重试一次...")
-                    time.sleep(3)
+                # 登录：优先尝试本地 Cookie 免密（只省登录与登录 Cap，签到 Cap 照常）；
+                # Cookie 缺失/损坏/失效（跳回登录页）时静默回退账号密码登录
+                cookie_login = False
+                if config.get("cookie_cache", True) and load_cookies(driver, account.username):
+                    driver.get(URL_EARN)
+                    if "/auth/login" not in driver.current_url:
+                        logger.info("✅ Cookie 有效，免密登录成功")
+                        cookie_login = True
+                    else:
+                        logger.warning("⚠️  Cookie 已失效，回退账号密码登录")
+                if cookie_login:
+                    result.login_success = True
+                else:
+                    # 执行登录（失败重试一次，规避偶发的渲染/网络抖动）
                     result.login_success = do_login(ctx, account.username, account.password)
+                    if not result.login_success:
+                        logger.warning("⚠️  登录失败，准备重试一次...")
+                        time.sleep(3)
+                        result.login_success = do_login(ctx, account.username, account.password)
+                    if result.login_success:
+                        save_cookies(driver, account.username)
                 if not result.login_success:
                     result.error_msg = "登录失败"
                     login_failed = True
