@@ -3157,14 +3157,24 @@ def sign_in_rainyun(account: Account, config: dict,
                     # 执行签到（失败重试由 signin_max_retries 控制，只重试结果不确定的情况）
                     sign_outcome = do_sign_in(ctx, result.points_before, config.get("signin_max_retries", 1))
                     if not sign_outcome["success"] and sign_outcome.get("csrf"):
-                        # CSRF Token 与会话不匹配：清缓存 + 清浏览器 Cookie，回退账号密码登录重建会话后重签一次
-                        logger.warning("⚠️  CSRFToken 验证失败（Cookie 缓存快照可能过期），清除缓存并回退账号密码登录重试")
+                        # CSRF Token 与会话不匹配：清缓存 → 关掉浏览器重开干净会话 → 账号密码登录后重签一次
+                        logger.warning("⚠️  CSRFToken 验证失败（Cookie 缓存快照可能过期），清除缓存并重开浏览器走账号密码登录重试")
                         clear_cookie_cache(account.username)
                         try:
-                            driver.delete_all_cookies()
-                        except Exception:
-                            pass
-                        if do_login(ctx, account.username, account.password):
+                            driver.quit()
+                            logger.info("🔒 浏览器已关闭")
+                        except Exception as e:
+                            logger.warning(f"⚠️  关闭浏览器失败: {e}")
+                        driver = None
+                        ctx = None
+                        try:
+                            profile = select_browser_profile(proxy)
+                            driver = init_selenium(profile)
+                            clean_cdc_markers(driver)
+                            ctx = build_runtime_context(config, driver)
+                        except Exception as e:
+                            logger.error(f"❌ 重开浏览器失败，无法重建会话: {e}")
+                        if driver and do_login(ctx, account.username, account.password):
                             save_cookies(driver, account.username)
                             result.points_before = query_points(ctx, api)
                             sign_outcome = do_sign_in(ctx, result.points_before, config.get("signin_max_retries", 1))
