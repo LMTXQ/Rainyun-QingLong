@@ -1342,6 +1342,17 @@ def save_cookies(driver, username: str) -> None:
             pass
 
 
+def clear_cookie_cache(username: str) -> None:
+    """环境族 · Cookie 缓存：删除本地缓存文件（会话失效/CSRF 校验失败时丢弃旧快照）"""
+    path = _cookie_path(username)
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+            logger.info("   🗑️  已删除本地 Cookie 缓存")
+    except Exception as e:
+        logger.warning(f"   ⚠️  删除 Cookie 缓存失败（忽略）: {e}")
+
+
 def load_cookies(driver, username: str) -> bool:
     """环境族 · Cookie 缓存：把本地 Cookie 写入浏览器（返回是否至少写入一条）
 
@@ -2207,6 +2218,9 @@ def _check_reward_api(driver):
         # 优先按业务码判断，业务码缺失时退回 HTTP 状态码
         if "30107" in resp:
             return "rejected", f"接口返回 30107（{_pick_message(resp) or '今日奖励已被领取'}）"
+        # CSRF Token 与会话不匹配（常见于复用旧 Cookie 缓存快照），单独成档以便清缓存回退密码登录
+        if "10012" in resp or "csrf" in resp.lower():
+            return "csrf", f"接口返回 {status}（{_pick_message(resp) or 'CSRFToken 验证失败'}）"
         if status == 200 and '"code":200' in resp.replace(" ", ""):
             return "success", "接口返回 200（领取成功）"
         if status and int(status) >= 400:
@@ -2837,6 +2851,12 @@ def _do_sign_in_once(ctx: RuntimeContext, points_before: int = -1) -> dict:
                 # 服务端明确拒绝发放（今日奖励已被领取），结论不会再变，重试无意义
                 outcome["msg"] = f"服务端拒绝发放: {result['reason']}"
                 outcome["retryable"] = False
+            elif result["state"] == "csrf":
+                # 会话 CSRF Token 不匹配（多为旧 Cookie 缓存快照）：原会话内重试无意义，
+                # 交由账号流程清缓存并回退账号密码登录后重签一次
+                outcome["msg"] = f"CSRFToken 验证失败: {result['reason']}"
+                outcome["retryable"] = False
+                outcome["csrf"] = True
             elif result["state"] == "ip_limited":
                 # 服务端按出口 IP 限制，同一网络重试不会成功
                 outcome["msg"] = f"当前网络受限: {result['reason']}"
@@ -3110,6 +3130,8 @@ def sign_in_rainyun(account: Account, config: dict,
                         logger.warning("⚠️  Cookie 已失效，回退账号密码登录")
                 if cookie_login:
                     result.login_success = True
+                    # 免密登录成功后回写缓存，刷新站点在后续访问中轮换的 Cookie / CSRF Token
+                    save_cookies(driver, account.username)
                 else:
                     # 执行登录（失败重试一次，规避偶发的渲染/网络抖动）
                     result.login_success = do_login(ctx, account.username, account.password)
@@ -3134,6 +3156,20 @@ def sign_in_rainyun(account: Account, config: dict,
 
                     # 执行签到（失败重试由 signin_max_retries 控制，只重试结果不确定的情况）
                     sign_outcome = do_sign_in(ctx, result.points_before, config.get("signin_max_retries", 1))
+                    if not sign_outcome["success"] and sign_outcome.get("csrf"):
+                        # CSRF Token 与会话不匹配：清缓存 + 清浏览器 Cookie，回退账号密码登录重建会话后重签一次
+                        logger.warning("⚠️  CSRFToken 验证失败（Cookie 缓存快照可能过期），清除缓存并回退账号密码登录重试")
+                        clear_cookie_cache(account.username)
+                        try:
+                            driver.delete_all_cookies()
+                        except Exception:
+                            pass
+                        if do_login(ctx, account.username, account.password):
+                            save_cookies(driver, account.username)
+                            result.points_before = query_points(ctx, api)
+                            sign_outcome = do_sign_in(ctx, result.points_before, config.get("signin_max_retries", 1))
+                        else:
+                            logger.error("❌ 回退账号密码登录失败，无法重建会话")
                     result.sign_in_success = sign_outcome["success"]
                     result.already_done = sign_outcome["already_done"]
                     if result.sign_in_success:
